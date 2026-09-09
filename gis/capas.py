@@ -1,0 +1,758 @@
+"""Esquema y creación de las capas de QGIS que soportan el modelo.
+
+Tres capas:
+
+  red_nodos       (Point)       emisores, uniones, hidrantes, fuente
+  red_tramos      (LineString)  laterales, portalaterales, matriz y bombas
+  riego_sectores  (Polygon)     linderos de las unidades de riego
+
+Las dos primeras son obligatorias. La de sectores es opcional: sin ella el
+plugin trabaja con el largo de lateral fijo del panel, como antes.
+
+Se crean en un GeoPackage dentro de la carpeta del proyecto para que los datos
+sobrevivan al cierre de QGIS. Los campos de resultado se rellenan tras cada
+simulación.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import List, Optional, Tuple
+
+from qgis.core import (
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransformContext,
+    QgsFeature,
+    QgsFields,
+    QgsProject,
+    QgsVectorFileWriter,
+    QgsVectorLayer,
+)
+
+from ..compat import buscar_enum, crear_campo, tipo_geometria, wkb
+
+GEOM_PUNTO = tipo_geometria("Point")
+GEOM_LINEA = tipo_geometria("Line")
+GEOM_POLIGONO = tipo_geometria("Polygon")
+
+CAPA_NODOS = "red_nodos"
+CAPA_TRAMOS = "red_tramos"
+CAPA_SECTORES = "riego_sectores"
+
+#: Tablas del catálogo de tuberías, sin geometría, dentro del mismo GeoPackage.
+#:
+#: Son **tres y no una** por una limitación concreta de QGIS: el widget *Value
+#: Relation* lista una entrada por fila de la tabla a la que apunta, y no sabe
+#: quitar repetidos. Con una sola tabla de 413 filas, el desplegable de material
+#: saldría con 413 entradas —«PVC» ciento y pico veces— en lugar de cuatro. Una
+#: tabla por nivel deja cada desplegable con exactamente las opciones que tiene
+#: que ofrecer, y el encadenado se hace filtrando la de abajo por lo elegido
+#: arriba.
+CAPA_CAT_MATERIALES = "cat_materiales"
+CAPA_CAT_CLASES = "cat_clases"
+CAPA_CAT_TUBERIAS = "cat_tuberias"
+CAPAS_CATALOGO = (CAPA_CAT_MATERIALES, CAPA_CAT_CLASES, CAPA_CAT_TUBERIAS)
+
+# (nombre, tipo, longitud, precisión)
+CAMPOS_NODOS: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("tipo", "str", 16, 0),
+    ("etiqueta", "str", 64, 0),
+    ("subunidad", "str", 32, 0),
+    ("cota", "double", 12, 3),
+    ("emisor", "str", 48, 0),
+    ("q_nom_lh", "double", 12, 3),
+    ("p_req", "double", 12, 2),
+    ("carga_fija", "double", 12, 3),
+    # tanque: los niveles van medidos desde el fondo, y la cota del nodo es la
+    # del fondo. Es el convenio de la sección [TANKS] de EPANET.
+    ("niv_ini", "double", 10, 3),
+    ("niv_min", "double", 10, 3),
+    ("niv_max", "double", 10, 3),
+    ("diam_tq", "double", 10, 3),
+    ("vol_min", "double", 14, 3),
+    ("demanda_ls", "double", 12, 4),
+    # resultados
+    ("presion", "double", 12, 2),
+    ("carga", "double", 12, 3),
+    ("q_emit_lh", "double", 12, 3),
+]
+
+CAMPOS_TRAMOS: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("tipo", "str", 16, 0),
+    ("etiqueta", "str", 64, 0),
+    ("subunidad", "str", 32, 0),
+    ("nodo_ini", "str", 24, 0),
+    ("nodo_fin", "str", 24, 0),
+    ("longitud", "double", 12, 3),
+    ("material", "str", 16, 0),
+    ("clase", "str", 16, 0),
+    ("nominal", "str", 16, 0),
+    ("di_mm", "double", 10, 2),
+    ("c_hw", "double", 8, 1),
+    ("rug_mm", "double", 10, 5),
+    ("costo_m", "double", 12, 2),
+    ("k_local", "double", 8, 3),
+    ("abierto", "int", 1, 0),
+    # válvulas: en EPANET son tramos, no nodos
+    ("valvula", "str", 8, 0),
+    ("consigna", "double", 12, 4),
+    ("diam_val", "double", 10, 2),
+    # curva de la válvula: «x,y; x,y; …». En la GPV son (caudal L/s, pérdida m);
+    # en la PCV, (% de apertura, coeficiente K)
+    ("curva_val", "str", 254, 0),
+    # bombas: la curva se guarda como «Q,H; Q,H; …» en L/s y m
+    ("curva", "str", 254, 0),
+    ("vel_bomba", "double", 8, 3),
+    ("efic_bomba", "double", 6, 3),
+    # resultados
+    ("q_ls", "double", 12, 4),
+    ("v_ms", "double", 10, 3),
+    ("hf_m", "double", 12, 4),
+    ("hf_c_m", "double", 12, 4),
+    ("hf_l_m", "double", 12, 4),
+    ("j_mkm", "double", 12, 3),
+]
+
+
+CAMPOS_CAT_MATERIALES: List[Tuple[str, str, int, int]] = [
+    ("material", "str", 24, 0),
+]
+
+CAMPOS_CAT_CLASES: List[Tuple[str, str, int, int]] = [
+    ("material", "str", 24, 0),
+    ("clase", "str", 16, 0),
+    ("pn_bar", "double", 8, 2),
+    ("etiqueta", "str", 48, 0),
+]
+
+CAMPOS_CAT_TUBERIAS: List[Tuple[str, str, int, int]] = [
+    ("material", "str", 24, 0),
+    ("clase", "str", 16, 0),
+    ("nominal", "str", 16, 0),
+    ("pn_bar", "double", 8, 2),
+    ("de_mm", "double", 10, 2),
+    ("di_mm", "double", 10, 2),
+    ("espesor_mm", "double", 8, 2),
+    ("sdr", "double", 8, 2),
+    ("c_hw", "double", 8, 1),
+    ("rug_mm", "double", 10, 5),
+    ("orden", "int", 6, 0),
+    ("etiqueta", "str", 64, 0),
+]
+
+#: Las calles que deja la sectorización. Van en su propia capa —y no como un
+#: hueco entre sectores— porque se miden: metros de afirmado, superficie que
+#: deja de sembrarse, y por dónde puede ir la matriz.
+CAPA_CALLES = "riego_calles"
+
+CAMPOS_CALLES: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("tipo", "str", 24, 0),          # rejilla | carretera
+    ("direccion", "str", 24, 0),     # paralela | perpendicular | trazada
+    ("ancho_m", "double", 8, 2),
+    ("largo_m", "double", 12, 2),
+    ("area_ha", "double", 12, 4),
+    ("lote", "str", 24, 0),
+]
+
+CAMPOS_SECTORES: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("nombre", "str", 64, 0),
+    ("cultivo", "str", 48, 0),
+    ("turno", "str", 24, 0),
+    ("area_ha", "double", 12, 4),
+    ("retiro_m", "double", 8, 2),
+    ("notas", "str", 200, 0),
+]
+
+
+def _fields(defs) -> QgsFields:
+    f = QgsFields()
+    for nombre, tipo, largo, prec in defs:
+        f.append(crear_campo(nombre, tipo, largo, prec))
+    return f
+
+
+ESQUEMAS = {
+    "nodos": CAMPOS_NODOS,
+    "tramos": CAMPOS_TRAMOS,
+    "sectores": CAMPOS_SECTORES,
+}
+_POR_NOMBRE = {
+    CAPA_NODOS: CAMPOS_NODOS,
+    CAPA_TRAMOS: CAMPOS_TRAMOS,
+    CAPA_SECTORES: CAMPOS_SECTORES,
+    CAPA_CALLES: CAMPOS_CALLES,
+}
+
+
+def crear_capa_memoria(nombre: str, geom: str, crs_epsg: int) -> QgsVectorLayer:
+    uri = f"{geom}?crs=EPSG:{crs_epsg}"
+    capa = QgsVectorLayer(uri, nombre, "memory")
+    defs = _POR_NOMBRE.get(nombre, CAMPOS_TRAMOS)
+    capa.dataProvider().addAttributes([crear_campo(n, t, l, p) for n, t, l, p in defs])
+    capa.updateFields()
+    return capa
+
+
+def crear_geopackage(
+    ruta_gpkg: str, crs_epsg: int, sobrescribir: bool = False
+) -> Tuple[Optional[QgsVectorLayer], Optional[QgsVectorLayer], List[str]]:
+    """Crea (o abre) el GeoPackage del proyecto con sus capas."""
+    mensajes: List[str] = []
+    crs = QgsCoordinateReferenceSystem(f"EPSG:{crs_epsg}")
+    existe = os.path.exists(ruta_gpkg)
+
+    if existe and not sobrescribir:
+        nodos = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_NODOS}", CAPA_NODOS, "ogr")
+        tramos = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_TRAMOS}", CAPA_TRAMOS, "ogr")
+        if nodos.isValid() and tramos.isValid():
+            return nodos, tramos, ["GeoPackage existente abierto."]
+        mensajes.append("El GeoPackage existe pero no tiene las capas esperadas; se recrean.")
+
+    os.makedirs(os.path.dirname(ruta_gpkg) or ".", exist_ok=True)
+
+    plantillas = [
+        (CAPA_NODOS, wkb("Point"), CAMPOS_NODOS),
+        (CAPA_TRAMOS, wkb("LineString"), CAMPOS_TRAMOS),
+        (CAPA_SECTORES, wkb("Polygon"), CAMPOS_SECTORES),
+    ]
+    for i, (nombre, tipo_wkb, defs) in enumerate(plantillas):
+        opciones = QgsVectorFileWriter.SaveVectorOptions()
+        opciones.driverName = "GPKG"
+        opciones.layerName = nombre
+        opciones.fileEncoding = "UTF-8"
+        opciones.actionOnExistingFile = (
+            buscar_enum(QgsVectorFileWriter, "CreateOrOverwriteFile")
+            if i == 0
+            else buscar_enum(QgsVectorFileWriter, "CreateOrOverwriteLayer")
+        )
+        err = QgsVectorFileWriter.create(
+            ruta_gpkg, _fields(defs), tipo_wkb, crs, QgsCoordinateTransformContext(), opciones
+        )
+        if err.hasError():
+            mensajes.append(f"Error creando la capa {nombre}: {err.errorMessage()}")
+            return None, None, mensajes
+        del err
+
+    nodos = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_NODOS}", CAPA_NODOS, "ogr")
+    tramos = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_TRAMOS}", CAPA_TRAMOS, "ogr")
+    if not (nodos.isValid() and tramos.isValid()):
+        mensajes.append("Las capas se crearon pero no se pudieron abrir.")
+        return None, None, mensajes
+    return nodos, tramos, mensajes
+
+
+def ruta_gpkg_de(capa: QgsVectorLayer) -> Optional[str]:
+    """Archivo .gpkg del que sale la capa, si viene de uno."""
+    fuente = capa.source() if capa is not None else ""
+    if "|" in fuente:
+        fuente = fuente.split("|", 1)[0]
+    return fuente if fuente.lower().endswith(".gpkg") and os.path.exists(fuente) else None
+
+
+def asegurar_capa_calles(
+    ruta_gpkg: str, crs_epsg: int
+) -> Tuple[Optional[QgsVectorLayer], List[str]]:
+    """La capa de calles del mismo GeoPackage; se crea la primera vez.
+
+    Se hace igual que la de sectores y por el mismo motivo: un proyecto hecho
+    con una versión anterior no la tiene, y obligar a rehacer las capas por
+    añadir una sería desproporcionado.
+    """
+    return _asegurar_capa(ruta_gpkg, crs_epsg, CAPA_CALLES, CAMPOS_CALLES)
+
+
+def _asegurar_capa(
+    ruta_gpkg: str, crs_epsg: int, nombre: str, defs
+) -> Tuple[Optional[QgsVectorLayer], List[str]]:
+    mensajes: List[str] = []
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
+    if capa.isValid():
+        return capa, mensajes
+    opciones = QgsVectorFileWriter.SaveVectorOptions()
+    opciones.driverName = "GPKG"
+    opciones.layerName = nombre
+    opciones.fileEncoding = "UTF-8"
+    opciones.actionOnExistingFile = buscar_enum(
+        QgsVectorFileWriter, "CreateOrOverwriteLayer"
+    )
+    err = QgsVectorFileWriter.create(
+        ruta_gpkg,
+        _fields(defs),
+        wkb("Polygon"),
+        QgsCoordinateReferenceSystem(f"EPSG:{crs_epsg}"),
+        QgsCoordinateTransformContext(),
+        opciones,
+    )
+    if err.hasError():
+        mensajes.append(f"Error creando la capa {nombre}: {err.errorMessage()}")
+        return None, mensajes
+    del err
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
+    if not capa.isValid():
+        mensajes.append(f"La capa {nombre} se creó pero no se pudo abrir.")
+        return None, mensajes
+    mensajes.append(f"Capa «{nombre}» creada.")
+    return capa, mensajes
+
+
+def asegurar_capa_sectores(
+    ruta_gpkg: str, crs_epsg: int
+) -> Tuple[Optional[QgsVectorLayer], List[str]]:
+    """Abre la capa de sectores del GeoPackage; la crea si aún no está.
+
+    Los proyectos hechos con versiones anteriores del plugin no la tienen, así
+    que se añade al mismo GeoPackage en vez de obligar a rehacer las capas.
+    """
+    mensajes: List[str] = []
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}", CAPA_SECTORES, "ogr")
+    if capa.isValid():
+        return capa, mensajes
+
+    opciones = QgsVectorFileWriter.SaveVectorOptions()
+    opciones.driverName = "GPKG"
+    opciones.layerName = CAPA_SECTORES
+    opciones.fileEncoding = "UTF-8"
+    opciones.actionOnExistingFile = buscar_enum(
+        QgsVectorFileWriter, "CreateOrOverwriteLayer"
+    )
+    err = QgsVectorFileWriter.create(
+        ruta_gpkg,
+        _fields(CAMPOS_SECTORES),
+        wkb("Polygon"),
+        QgsCoordinateReferenceSystem(f"EPSG:{crs_epsg}"),
+        QgsCoordinateTransformContext(),
+        opciones,
+    )
+    if err.hasError():
+        mensajes.append(f"Error creando la capa {CAPA_SECTORES}: {err.errorMessage()}")
+        return None, mensajes
+    del err
+
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}", CAPA_SECTORES, "ogr")
+    if not capa.isValid():
+        mensajes.append("La capa de sectores se creó pero no se pudo abrir.")
+        return None, mensajes
+    mensajes.append(f"Capa «{CAPA_SECTORES}» añadida al GeoPackage.")
+    return capa, mensajes
+
+
+# ---------------------------------------------------------------------------
+# Catálogo de tuberías como tablas del GeoPackage
+# ---------------------------------------------------------------------------
+
+
+def _etiqueta_ordenable(texto: str, numero: float, anchura: int = 3) -> str:
+    """Rellena con ceros el número de una etiqueta para que ordene por tamaño.
+
+    Hace falta porque el widget *Value Relation* de QGIS **siempre** ordena la
+    lista —por la clave o por el valor mostrado, según se le pida— y las dos
+    son texto: no existe la opción de respetar el orden en que se escribieron
+    las filas. Ordenando como texto, «110 mm» cae antes que «16 mm» y «10"»
+    entre «1"» y «12"», que es exactamente lo que salía.
+
+    Se rellena con **ceros y no con espacios** a propósito. Un espacio delante
+    ordenaría bien en una comparación byte a byte, pero QGIS compara con
+    `localeAwareCompare`, y ahí el espacio puede tener peso ignorable según la
+    intercalación: el cero no depende de nada.
+    """
+    entero = f"{numero:0{anchura}.0f}" if anchura else f"{numero:g}"
+    return f"{entero} {texto}" if texto else entero
+
+
+def _clase_ordenable(clase: str, pn_bar: float) -> str:
+    """«PN 3.2» -> «PN 03.2», «C-5» -> «C-05.0». Mismo nombre, ordenable."""
+    import re
+
+    return re.sub(
+        r"\d+(?:\.\d+)?", lambda _m: f"{pn_bar:04.1f}", clase, count=1
+    )
+
+
+def _filas_catalogo(catalogo):
+    """Las tres tablas, como listas de diccionarios listos para escribir."""
+    materiales = [{"material": m} for m in catalogo.materiales()]
+
+    clases = []
+    vistas = set()
+    for t in catalogo.tuberias:
+        if (t.material, t.clase) in vistas:
+            continue
+        vistas.add((t.material, t.clase))
+        clases.append(
+            {
+                "material": t.material,
+                "clase": t.clase,
+                "pn_bar": t.pn_bar,
+                "etiqueta": f"{_clase_ordenable(t.clase, t.pn_bar)}  ({t.pn_bar:g} bar)",
+            }
+        )
+    clases.sort(key=lambda c: (catalogo.materiales().index(c["material"]), c["pn_bar"]))
+
+    tuberias = []
+    for t in sorted(catalogo.tuberias, key=lambda x: (x.material, x.pn_bar, x.de_mm)):
+        tuberias.append(
+            {
+                "material": t.material,
+                "clase": t.clase,
+                "nominal": t.nominal,
+                "pn_bar": t.pn_bar,
+                "de_mm": t.de_mm,
+                "di_mm": t.di_mm,
+                "espesor_mm": t.espesor_mm,
+                "sdr": t.sdr,
+                "c_hw": t.c_hw,
+                "rug_mm": t.rug_mm,
+                # el diámetro exterior, para poder ordenar la tabla a mano
+                "orden": int(round(t.de_mm * 10)),
+                # lo que se ve en el desplegable. Lleva el exterior delante y
+                # relleno con ceros porque es lo único que ordena de menor a
+                # mayor en el widget de QGIS; en el PVC se añade además la
+                # llamada en pulgadas, que es como se pide en obra.
+                "etiqueta": _etiqueta_ordenable(
+                    "mm" if '"' not in t.nominal else f'mm · {t.nominal}', t.de_mm
+                ),
+            }
+        )
+    return {
+        CAPA_CAT_MATERIALES: (CAMPOS_CAT_MATERIALES, materiales),
+        CAPA_CAT_CLASES: (CAMPOS_CAT_CLASES, clases),
+        CAPA_CAT_TUBERIAS: (CAMPOS_CAT_TUBERIAS, tuberias),
+    }
+
+
+def ruta_del_geopackage(capa) -> str:
+    """El .gpkg del que sale una capa, o cadena vacía si no viene de uno.
+
+    La fuente de una capa de GeoPackage es «/ruta/red.gpkg|layername=red_tramos»,
+    así que basta con quedarse con lo de delante de la barra.
+    """
+    try:
+        fuente = capa.source()
+    except (AttributeError, RuntimeError):
+        return ""
+    ruta = str(fuente or "").split("|", 1)[0]
+    return ruta if ruta.lower().endswith(".gpkg") else ""
+
+
+def escribir_tablas_catalogo(ruta_gpkg: str, catalogo) -> Tuple[List, List[str]]:
+    """Escribe (o rehace) las tres tablas del catálogo en el GeoPackage.
+
+    Se rehacen enteras en cada llamada en lugar de actualizarse: el catálogo es
+    de solo consulta para el formulario, y media tabla vieja mezclada con media
+    nueva es la clase de estado que hace elegir una tubería que ya no existe.
+    """
+    mensajes: List[str] = []
+    if not ruta_gpkg or catalogo is None:
+        return [], ["Sin GeoPackage o sin catálogo: no se escribieron las tablas."]
+
+    capas = []
+    for nombre, (defs, filas) in _filas_catalogo(catalogo).items():
+        opciones = QgsVectorFileWriter.SaveVectorOptions()
+        opciones.driverName = "GPKG"
+        opciones.layerName = nombre
+        opciones.fileEncoding = "UTF-8"
+        opciones.actionOnExistingFile = buscar_enum(
+            QgsVectorFileWriter, "CreateOrOverwriteLayer"
+        )
+        err = QgsVectorFileWriter.create(
+            ruta_gpkg,
+            _fields(defs),
+            wkb("NoGeometry"),
+            QgsCoordinateReferenceSystem(),
+            QgsCoordinateTransformContext(),
+            opciones,
+        )
+        if err.hasError():
+            mensajes.append(f"No se pudo crear la tabla {nombre}: {err.errorMessage()}")
+            return capas, mensajes
+        del err
+
+        capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
+        if not capa.isValid():
+            mensajes.append(f"La tabla {nombre} se creó pero no se pudo abrir.")
+            return capas, mensajes
+        campos = capa.fields()
+        nuevos = []
+        for fila in filas:
+            f = QgsFeature(campos)
+            for clave, valor in fila.items():
+                i = campos.indexOf(clave)
+                if i >= 0:
+                    f.setAttribute(i, valor)
+            nuevos.append(f)
+        ok, _ = capa.dataProvider().addFeatures(nuevos)
+        if not ok:
+            mensajes.append(f"No se pudieron escribir las filas de {nombre}.")
+            return capas, mensajes
+        capa.updateExtents()
+        capas.append(capa)
+
+    mensajes.append(
+        f"Catálogo escrito en el GeoPackage: {len(catalogo.tuberias)} tuberías en "
+        f"{len(capas)} tabla(s)."
+    )
+    return capas, mensajes
+
+
+def buscar_capas_catalogo() -> dict:
+    """Las tablas del catálogo que estén cargadas en el proyecto, por nombre."""
+    fuera = {}
+    try:
+        capas = QgsProject.instance().mapLayers().values()
+    except (RuntimeError, AttributeError):
+        return fuera
+    for capa in capas:
+        if isinstance(capa, QgsVectorLayer) and capa.name() in CAPAS_CATALOGO:
+            fuera[capa.name()] = capa
+    return fuera
+
+
+def quitar_catalogo() -> int:
+    """Saca del proyecto las tablas del catálogo. Devuelve cuántas quitó."""
+    proyecto = QgsProject.instance()
+    cargadas = buscar_capas_catalogo()
+    for capa in cargadas.values():
+        try:
+            proyecto.removeMapLayer(capa.id())
+        except (RuntimeError, AttributeError):
+            continue
+    return len(cargadas)
+
+
+def registrar_catalogo(capas) -> None:
+    """Mete las tablas del catálogo en el proyecto, agrupadas y al fondo.
+
+    Tienen que estar en el proyecto o los desplegables del formulario no
+    encuentran a qué apuntan. Van en su propio grupo para no mezclarse con las
+    capas del diseño, y colapsado porque no son algo que se mire.
+    """
+    if not capas:
+        return
+    proyecto = QgsProject.instance()
+    existentes = {c.name() for c in proyecto.mapLayers().values()}
+    nuevas = [c for c in capas if c.name() not in existentes]
+    if not nuevas:
+        return
+    raiz = None
+    try:
+        raiz = proyecto.layerTreeRoot()
+    except (RuntimeError, AttributeError):
+        raiz = None
+    if raiz is None:
+        for capa in nuevas:
+            proyecto.addMapLayer(capa)
+        return
+    grupo = raiz.findGroup("Catálogo de tuberías")
+    if grupo is None:
+        grupo = raiz.insertGroup(len(raiz.children()), "Catálogo de tuberías")
+    for capa in nuevas:
+        proyecto.addMapLayer(capa, False)
+        if grupo is not None:
+            grupo.addLayer(capa)
+    try:
+        grupo.setExpanded(False)
+    except (RuntimeError, AttributeError):
+        pass
+
+
+def catalogo_al_dia(capas: dict, catalogo) -> bool:
+    """Si las tablas cargadas son las que produciría esta versión del plugin.
+
+    Hace falta porque las tablas se quedan escritas en el GeoPackage del
+    usuario, y una versión nueva del plugin puede cambiar lo que hay dentro sin
+    cambiar los nombres ni el número de tablas. Pasó al estrenar las etiquetas
+    ordenables: el proyecto ya tenía las tres tablas de la versión anterior, se
+    daban por buenas, y el desplegable seguía enseñando la descripción larga y
+    ordenada alfabéticamente. Comprobar solo que las tablas «están» no basta;
+    hay que mirar si dicen lo mismo.
+
+    Se comparan la cuenta de filas y las etiquetas, que es lo que se ve y lo
+    que ordena. No se compara todo: con eso ya no queda ninguna diferencia que
+    importe y pase inadvertida.
+    """
+    if len(capas) != len(CAPAS_CATALOGO):
+        return False
+    esperado = _filas_catalogo(catalogo)
+    for nombre, (_defs, filas) in esperado.items():
+        capa = capas.get(nombre)
+        if capa is None:
+            return False
+        try:
+            actuales = list(capa.getFeatures())
+        except (RuntimeError, AttributeError):
+            return False
+        if len(actuales) != len(filas):
+            return False
+        if "etiqueta" not in (_defs and [d[0] for d in _defs]):
+            continue
+        vistas = {str(f["etiqueta"] or "") for f in actuales}
+        if vistas != {str(fila.get("etiqueta", "")) for fila in filas}:
+            return False
+    return True
+
+
+def asegurar_catalogo(capa_referencia, catalogo, rehacer: bool = False):
+    """Deja las tablas del catálogo escritas y cargadas. (capas, mensajes).
+
+    `capa_referencia` es cualquier capa del proyecto —normalmente `red_tramos`—
+    de la que sacar la ruta del GeoPackage.
+    """
+    cargadas = buscar_capas_catalogo()
+    if not rehacer and catalogo_al_dia(cargadas, catalogo):
+        return list(cargadas.values()), []
+    # las que hubiera se quitan del proyecto: reescribir la tabla por debajo
+    # deja a la capa cargada con datos de antes, y el desplegable seguiría
+    # leyendo lo viejo
+    quitar_catalogo()
+    ruta = ruta_del_geopackage(capa_referencia)
+    if not ruta:
+        return [], [
+            "Las capas de la red no salen de un GeoPackage, así que no se pudo "
+            "escribir el catálogo de tuberías: los desplegables del formulario "
+            "se quedan con la lista fija."
+        ]
+    capas, mensajes = escribir_tablas_catalogo(ruta, catalogo)
+    if capas:
+        registrar_catalogo(capas)
+    return capas, mensajes
+
+
+def registrar(
+    nodos: QgsVectorLayer,
+    tramos: QgsVectorLayer,
+    sectores: Optional[QgsVectorLayer] = None,
+    extra=None,
+) -> None:
+    """Mete en el proyecto las capas que aún no estén, de abajo arriba.
+
+    `extra` son capas auxiliares —las calles, por ejemplo— que van al fondo:
+    debajo de los sectores, porque son el suelo sobre el que se dibuja todo lo
+    demás y taparían la red.
+    """
+    proyecto = QgsProject.instance()
+    existentes = {c.name() for c in proyecto.mapLayers().values()}
+    # extra al fondo, luego sectores, tramos encima, nodos arriba del todo
+    for capa in list(extra or []) + [sectores, tramos, nodos]:
+        if capa is not None and capa.name() not in existentes:
+            proyecto.addMapLayer(capa)
+
+
+def _es_del_diseno(capa) -> bool:
+    """Si esta capa es candidata a ser una de las de la red.
+
+    Descarta las tablas del catálogo. Desde que el catálogo vive dentro del
+    mismo GeoPackage, cualquier búsqueda que recorra el proyecto se las
+    encuentra, y son tablas sin geometría: preguntarles por su tipo geométrico
+    es la clase de llamada que en un doble revienta y en QGIS devuelve algo que
+    no significa nada.
+    """
+    if not isinstance(capa, QgsVectorLayer):
+        return False
+    try:
+        return capa.name() not in CAPAS_CATALOGO
+    except (RuntimeError, AttributeError):
+        return False
+
+
+#: Los grupos que crea el propio plugin con vistas de las capas de diseño. Tiene
+#: que coincidir con `grupo_resultados.NOMBRE_GRUPO` y `NOMBRE_GRUPO_TURNOS`;
+#: hay una prueba que lo vigila, porque son dos archivos distintos.
+GRUPOS_DERIVADOS = ("Resultados", "Turnos de riego")
+
+
+def _es_vista_derivada(capa) -> bool:
+    """¿Es una de las vistas de resultados y no la capa de diseño?
+
+    Las vistas del grupo «Resultados» apuntan al MISMO GeoPackage y tienen los
+    MISMOS campos que `red_nodos` y `red_tramos` —esa es su gracia: no duplican
+    ni un dato—, así que una búsqueda por firma de campos las confunde con la
+    capa de diseño. Y una de ellas, «Emisores por debajo de su presión mínima»,
+    lleva además un filtro: si el plugin se queda con ella creyendo que es
+    `red_nodos`, ve la red que deja pasar el filtro —a menudo ninguna—, y a
+    partir de ahí no hay fuente, no hay ruta y ninguna herramienta responde.
+    """
+    try:
+        if capa.subsetString():
+            return True
+    except (RuntimeError, AttributeError):
+        pass
+    try:
+        nodo = QgsProject.instance().layerTreeRoot().findLayer(capa.id())
+        while nodo is not None:
+            nombre = getattr(nodo, "name", lambda: "")()
+            if nombre in GRUPOS_DERIVADOS:
+                return True
+            nodo = nodo.parent()
+    except (RuntimeError, AttributeError, TypeError):
+        pass
+    return False
+
+
+def buscar_capas() -> Tuple[Optional[QgsVectorLayer], Optional[QgsVectorLayer]]:
+    """Localiza las capas de la red en el proyecto abierto.
+
+    El nombre manda sobre la firma de campos: `red_nodos` es `red_nodos` aunque
+    haya media docena de vistas suyas con los mismos campos. La firma queda como
+    respaldo para el proyecto en que alguien renombró la capa.
+    """
+    proyecto = QgsProject.instance()
+    nodos = tramos = None
+    cand_nodos = cand_tramos = None
+    for capa in proyecto.mapLayers().values():
+        if not _es_del_diseno(capa) or _es_vista_derivada(capa):
+            continue
+        nombres = {f.name() for f in capa.fields()}
+        if capa.geometryType() == GEOM_PUNTO:
+            if capa.name() == CAPA_NODOS:
+                nodos = capa
+            elif cand_nodos is None and {"id", "tipo", "cota", "emisor"} <= nombres:
+                cand_nodos = capa
+        if capa.geometryType() == GEOM_LINEA:
+            if capa.name() == CAPA_TRAMOS:
+                tramos = capa
+            elif cand_tramos is None and {"id", "nodo_ini", "nodo_fin", "di_mm"} <= nombres:
+                cand_tramos = capa
+    return (nodos or cand_nodos), (tramos or cand_tramos)
+
+
+def buscar_capa_sectores() -> Optional[QgsVectorLayer]:
+    """Localiza la capa de sectores de riego en el proyecto abierto."""
+    proyecto = QgsProject.instance()
+    candidata = None
+    for capa in proyecto.mapLayers().values():
+        if not _es_del_diseno(capa) or _es_vista_derivada(capa):
+            continue
+        if capa.geometryType() != GEOM_POLIGONO:
+            continue
+        if capa.name() == CAPA_SECTORES:
+            return capa
+        nombres = {f.name() for f in capa.fields()}
+        if {"id", "nombre", "area_ha"} <= nombres and candidata is None:
+            candidata = capa
+    return candidata
+
+
+def validar_esquema(capa: QgsVectorLayer, cuales: str) -> List[str]:
+    """Comprueba que la capa tenga los campos que el plugin necesita."""
+    defs = ESQUEMAS[cuales]
+    presentes = {f.name() for f in capa.fields()}
+    faltan = [n for n, *_ in defs if n not in presentes]
+    if faltan:
+        return [f"A la capa '{capa.name()}' le faltan campos: {', '.join(faltan)}"]
+    return []
+
+
+def agregar_campos_faltantes(capa: QgsVectorLayer, cuales: str) -> int:
+    """Añade a una capa existente los campos del esquema que le falten."""
+    defs = ESQUEMAS[cuales]
+    presentes = {f.name() for f in capa.fields()}
+    nuevos = [crear_campo(n, t, l, p) for n, t, l, p in defs if n not in presentes]
+    if not nuevos:
+        return 0
+    capa.dataProvider().addAttributes(nuevos)
+    capa.updateFields()
+    return len(nuevos)

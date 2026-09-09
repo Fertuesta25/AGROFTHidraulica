@@ -1,0 +1,695 @@
+"""Volcado de resultados a las capas y simbología temática."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+from qgis.PyQt.QtGui import QColor
+from qgis.core import (
+    QgsGraduatedSymbolRenderer,
+    QgsRendererRange,
+    QgsSymbol,
+    QgsVectorLayer,
+)
+
+from ..compat import buscar_enum, tipo_geometria
+
+GEOM_LINEA = tipo_geometria("Line")
+
+from ..core.red import Red
+
+
+def volcar_resultados(
+    capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer, red: Red
+) -> Tuple[int, int]:
+    """Escribe presiones, caudales y velocidades calculados en los atributos."""
+    fn = capa_nodos.fields()
+    i_pres, i_carga, i_qe = (
+        fn.indexOf("presion"),
+        fn.indexOf("carga"),
+        fn.indexOf("q_emit_lh"),
+    )
+    cambios_n: Dict[int, Dict[int, object]] = {}
+    for f in capa_nodos.getFeatures():
+        n = red.nodos.get(str(f["id"] or ""))
+        if n is None:
+            continue
+        cambios_n[f.id()] = {
+            i_pres: round(n.presion, 3) if n.presion is not None else None,
+            i_carga: round(n.carga, 3) if n.carga is not None else None,
+            i_qe: round(n.caudal_emitido_lh, 3) if n.caudal_emitido_m3s is not None else None,
+        }
+
+    ft = capa_tramos.fields()
+    i_q, i_v, i_hf, i_j = (
+        ft.indexOf("q_ls"),
+        ft.indexOf("v_ms"),
+        ft.indexOf("hf_m"),
+        ft.indexOf("j_mkm"),
+    )
+    i_hfc, i_hfl = ft.indexOf("hf_c_m"), ft.indexOf("hf_l_m")
+    i_di, i_mat, i_cla, i_nom, i_c, i_rug, i_cos = (
+        ft.indexOf("di_mm"),
+        ft.indexOf("material"),
+        ft.indexOf("clase"),
+        ft.indexOf("nominal"),
+        ft.indexOf("c_hw"),
+        ft.indexOf("rug_mm"),
+        ft.indexOf("costo_m"),
+    )
+    cambios_t: Dict[int, Dict[int, object]] = {}
+    for f in capa_tramos.getFeatures():
+        t = red.tramos.get(str(f["id"] or ""))
+        if t is None:
+            continue
+        d: Dict[int, object] = {
+            i_q: round(t.caudal_ls, 4) if t.caudal_m3s is not None else None,
+            i_v: round(t.velocidad, 3) if t.velocidad is not None else None,
+            i_hf: round(t.hf, 4) if t.hf is not None else None,
+            i_j: round(t.grad_hidraulico, 3) if t.grad_hidraulico is not None else None,
+        }
+        # los campos del desglose pueden no existir: un proyecto anterior a la
+        # 0.9.0 no los tiene y aquí no toca inventarle columnas a su GeoPackage
+        if i_hfc >= 0:
+            d[i_hfc] = round(t.hf_continua, 4) if t.hf_continua is not None else None
+        if i_hfl >= 0:
+            d[i_hfl] = round(t.hf_local_m, 4) if t.hf_local_m is not None else None
+        if t.tuberia is not None:
+            d.update(
+                {
+                    i_di: round(t.tuberia.di_mm, 2),
+                    i_mat: t.tuberia.material,
+                    i_cla: t.tuberia.clase,
+                    i_nom: t.tuberia.nominal,
+                    i_c: t.tuberia.c_hw,
+                    i_rug: t.tuberia.rug_mm,
+                    i_cos: t.tuberia.costo,
+                }
+            )
+        cambios_t[f.id()] = d
+
+    if cambios_n:
+        capa_nodos.dataProvider().changeAttributeValues(cambios_n)
+        capa_nodos.triggerRepaint()
+    if cambios_t:
+        capa_tramos.dataProvider().changeAttributeValues(cambios_t)
+        capa_tramos.triggerRepaint()
+    return len(cambios_n), len(cambios_t)
+
+
+def leer_resultados(capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer, red: Red) -> int:
+    """El camino de vuelta: los resultados de las capas a un modelo recién leído.
+
+    `construir_red` lee el **modelo** —cotas, diámetros, emisores— y no los
+    resultados, que son de otra naturaleza: los escribe el cálculo. Eso deja a
+    cualquier herramienta que reconstruya la red desde las capas con un modelo
+    sin presiones, aunque el cálculo se acabe de hacer y las presiones estén
+    guardadas en el GeoPackage. Le pasaba al perfil longitudinal, que decía «la
+    red todavía no tiene resultados» después de calcular con EPANET.
+
+    Se leen de la capa y no de la red que quedó en memoria a propósito: así el
+    perfil también funciona al abrir mañana el proyecto, sin recalcular.
+
+    Devuelve cuántos nodos traían resultado.
+    """
+    fn = capa_nodos.fields()
+    i_pres, i_carga, i_qe = (
+        fn.indexOf("presion"),
+        fn.indexOf("carga"),
+        fn.indexOf("q_emit_lh"),
+    )
+
+    def _num(f, idx):
+        """El valor del campo como número, o None si no hay nada que leer.
+
+        Un solo `try` a propósito: el NULL de QGIS, la cadena vacía y el None
+        de Python fallan todos en `float()`, y añadir comprobaciones previas
+        para cada uno sería código que no cambia el resultado —lo comprobé
+        quitándolo—. Lo que sí importa es que el vacío se quede en None y no
+        se convierta en 0.0: cero metros de presión es un resultado.
+        """
+        if idx < 0:
+            return None
+        try:
+            return float(f[idx])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+
+    con_resultado = 0
+    for f in capa_nodos.getFeatures():
+        n = red.nodos.get(str(f["id"] or ""))
+        if n is None:
+            continue
+        presion, carga = _num(f, i_pres), _num(f, i_carga)
+        q_lh = _num(f, i_qe)
+        if presion is None and carga is None:
+            continue
+        n.presion, n.carga = presion, carga
+        if q_lh is not None:
+            n.caudal_emitido_m3s = q_lh / 3_600_000.0
+        con_resultado += 1
+
+    ft = capa_tramos.fields()
+    i_q, i_v, i_hf, i_j = (
+        ft.indexOf("q_ls"),
+        ft.indexOf("v_ms"),
+        ft.indexOf("hf_m"),
+        ft.indexOf("j_mkm"),
+    )
+    i_hfc, i_hfl = ft.indexOf("hf_c_m"), ft.indexOf("hf_l_m")
+    for f in capa_tramos.getFeatures():
+        t = red.tramos.get(str(f["id"] or ""))
+        if t is None:
+            continue
+        q_ls = _num(f, i_q)
+        if q_ls is not None:
+            t.caudal_m3s = q_ls / 1000.0
+        for atributo, idx in (
+            ("velocidad", i_v),
+            ("hf", i_hf),
+            ("grad_hidraulico", i_j),
+            ("hf_continua", i_hfc),
+            ("hf_local_m", i_hfl),
+        ):
+            valor = _num(f, idx)
+            if valor is not None:
+                setattr(t, atributo, valor)
+    return con_resultado
+
+
+# ---------------------------------------------------------------------------
+# Simbología
+# ---------------------------------------------------------------------------
+
+_RAMPAS = {
+    # rojo (malo) -> verde (bien)
+    "presion": [
+        (-1e9, 0.0, "#7f1d1d", "negativa"),
+        (0.0, 5.0, "#dc2626", "0 - 5 m"),
+        (5.0, 10.0, "#f59e0b", "5 - 10 m"),
+        (10.0, 20.0, "#84cc16", "10 - 20 m"),
+        (20.0, 35.0, "#16a34a", "20 - 35 m"),
+        (35.0, 1e9, "#1d4ed8", "> 35 m"),
+    ],
+    "v_ms": [
+        (0.0, 0.30, "#93c5fd", "< 0.3 (sedimentación)"),
+        (0.30, 1.00, "#16a34a", "0.3 - 1.0"),
+        (1.00, 1.50, "#84cc16", "1.0 - 1.5"),
+        (1.50, 2.00, "#f59e0b", "1.5 - 2.0"),
+        (2.00, 1e9, "#dc2626", "> 2.0 (excesiva)"),
+    ],
+    # gradiente hidráulico: dónde se está yendo la presión. Los tramos con más
+    # de 20 m/km son los primeros candidatos a subir de diámetro
+    "j_mkm": [
+        (0.0, 2.0, "#dbeafe", "< 2"),
+        (2.0, 5.0, "#93c5fd", "2 - 5"),
+        (5.0, 10.0, "#16a34a", "5 - 10"),
+        (10.0, 20.0, "#f59e0b", "10 - 20"),
+        (20.0, 1e9, "#dc2626", "> 20 (se pierde mucha carga)"),
+    ],
+}
+
+
+def _renderer_graduado(capa: QgsVectorLayer, campo: str, rangos) -> QgsGraduatedSymbolRenderer:
+    lista: List[QgsRendererRange] = []
+    for lo, hi, color, etiqueta in rangos:
+        simbolo = QgsSymbol.defaultSymbol(capa.geometryType())
+        simbolo.setColor(QColor(color))
+        if capa.geometryType() == GEOM_LINEA:
+            simbolo.setWidth(1.0)
+        else:
+            simbolo.setSize(2.2)
+        lista.append(QgsRendererRange(lo, hi, simbolo, etiqueta))
+    renderer = QgsGraduatedSymbolRenderer(campo, lista)
+    modo = buscar_enum(QgsGraduatedSymbolRenderer, "Custom")
+    if modo is not None:
+        renderer.setMode(modo)
+    return renderer
+
+
+DIR_SIMBOLOS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "simbolos"
+)
+
+
+def ruta_simbolo(nombre: str) -> str:
+    """Ruta del SVG del símbolo, o cadena vacía si no está."""
+    if not nombre:
+        return ""
+    ruta = os.path.join(DIR_SIMBOLOS, f"{nombre}.svg")
+    return ruta if os.path.exists(ruta) else ""
+
+
+@dataclass(frozen=True)
+class SimboloNodo:
+    """Cómo se pinta un tipo de nodo en el mapa.
+
+    Lleva dos dibujos: el SVG, que es el que se ve, y una **forma simple de
+    respaldo** por si el archivo no está —una instalación a medias, un zip sin
+    la carpeta de recursos—. La simbología nunca puede impedir trabajar, así que
+    si falta el SVG se cae al triángulo o al cuadrado de siempre en vez de
+    dejar la capa sin renderizador.
+    """
+
+    svg: str
+    forma: str
+    color: str
+    tam: float
+    etiqueta: str
+
+
+# Cada tipo de nodo con su símbolo. En una red de miles de puntos, el origen del
+# agua y la succión de la bomba tienen que verse sin abrir la tabla de
+# atributos, y sobre una ortofoto lo único que separa la figura del suelo es un
+# contorno negro y grueso: de ahí los SVG de `resources/simbolos`.
+#
+# Las siluetas siguen el convenio de QGISRED: tanque = recipiente abierto,
+# reservorio = triángulo invertido. EPANET dibuja el reservorio como un
+# rectángulo con una raya y el tanque como un cilindro sobre pie; son los mismos
+# elementos con otro dibujo, y la leyenda los nombra igual que EPANET para que
+# no haya duda al revisar el proyecto.
+SIMBOLOS_NODO = {
+    "reservorio": SimboloNodo(
+        "reservorio", "triangle", "#1d4ed8", 5.0, "Reservorio (Reservoir)"
+    ),
+    "fuente": SimboloNodo("reservorio", "triangle", "#1d4ed8", 5.0, "Fuente"),
+    "tanque": SimboloNodo("tanque", "square", "#0e7490", 5.0, "Tanque (Tank)"),
+    "bombeo": SimboloNodo("bombeo", "pentagon", "#0b3d91", 5.0, "Bombeo (succión)"),
+    "hidrante": SimboloNodo("hidrante", "square", "#7c3aed", 3.4, "Hidrante"),
+    "valvula": SimboloNodo("valvula", "diamond", "#d97706", 3.4, "Válvula (nodo)"),
+    "emisor": SimboloNodo("", "circle", "#16a34a", 1.8, "Emisor"),
+    "union": SimboloNodo("", "circle", "#94a3b8", 1.4, "Unión (Junction)"),
+}
+
+#: Los que conservan su icono aunque la capa esté pintada por presión: si se
+#: pintaran como un nodo más, el origen del agua se perdería entre los emisores
+#: justo cuando hay que localizarlo.
+TIPOS_ESPECIALES = ("reservorio", "fuente", "tanque", "bombeo", "hidrante", "valvula")
+
+COLOR_BOMBA = "#be1ebe"
+COLOR_VALVULA = "#b45309"
+
+
+def _marcador_de(simbolo: SimboloNodo):
+    """El marcador de un tipo de nodo: el SVG si está, si no la forma simple."""
+    ruta = ruta_simbolo(simbolo.svg)
+    if ruta:
+        marcador = _marcador_svg(ruta, simbolo.tam, simbolo.color)
+        if marcador is not None:
+            return marcador
+    return _marcador(simbolo.forma, simbolo.color, simbolo.tam)
+
+
+def _marcador_svg(ruta: str, tamano: float, relleno: str):
+    """`QgsSvgMarkerSymbolLayer` con el relleno y el contorno del plugin.
+
+    Los SVG llevan `param(fill)` y `param(outline)`, que es como QGIS deja que
+    se recoloree un símbolo sin duplicar el archivo.
+    """
+    try:
+        from qgis.core import QgsMarkerSymbol, QgsSvgMarkerSymbolLayer
+
+        capa = QgsSvgMarkerSymbolLayer(ruta)
+        capa.setSize(tamano)
+        capa.setFillColor(QColor(relleno))
+        capa.setStrokeColor(QColor("#111827"))
+        capa.setStrokeWidth(0.28)
+        simbolo = QgsMarkerSymbol()
+        simbolo.changeSymbolLayer(0, capa)
+        return simbolo
+    except Exception:  # noqa: BLE001 - sin SVG se usa la forma simple
+        return None
+
+
+def _marcador(forma: str, color: str, tamano: float):
+    from qgis.core import QgsMarkerSymbol
+
+    return QgsMarkerSymbol.createSimple(
+        {
+            "name": forma,
+            "color": color,
+            "size": str(tamano),
+            "outline_color": "#1f2937",
+            "outline_width": "0.2",
+        }
+    )
+
+
+def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
+    """Línea con el símbolo del elemento en su punto medio.
+
+    Una bomba y una válvula son tramos muy cortos —dos nodos casi pegados— y
+    pintarlas solo como una línea de otro color las hace invisibles a la escala
+    a la que se revisa una red. El marcador central es lo que las señala, y es
+    además lo que dibuja EPANET.
+    """
+    from qgis.core import QgsLineSymbol, QgsMarkerLineSymbolLayer
+
+    base = _linea(color, ancho)
+    ruta = ruta_simbolo(svg)
+    if not ruta:
+        return base
+    try:
+        marcador = _marcador_svg(ruta, tamano, color)
+        if marcador is None:
+            return base
+        capa = QgsMarkerLineSymbolLayer()
+        capa.setSubSymbol(marcador)
+        centro = buscar_enum(type(capa), "CentralPoint")
+        if centro is None:
+            from qgis.core import Qgis
+
+            centro = Qgis.MarkerLinePlacement.CentralPoint
+        # en QGIS 3.24+ es setPlacements (una máscara); antes, setPlacement
+        for metodo in ("setPlacements", "setPlacement"):
+            poner = getattr(capa, metodo, None)
+            if poner is not None:
+                try:
+                    poner(centro)
+                    break
+                except (TypeError, ValueError):
+                    continue
+        simbolo = QgsLineSymbol()
+        simbolo.changeSymbolLayer(0, base.symbolLayer(0).clone())
+        simbolo.appendSymbolLayer(capa)
+        return simbolo
+    except Exception:  # noqa: BLE001 - sin marcador, la línea de color basta
+        return base
+
+
+def _regla_bomba():
+    return _regla(
+        _linea_con_simbolo(COLOR_BOMBA, 1.0, "bomba", 4.2),
+        "\"tipo\" = 'bomba'",
+        "Bomba (Pump)",
+    )
+
+
+def _regla_valvula():
+    return _regla(
+        _linea_con_simbolo(COLOR_VALVULA, 1.0, "valvula", 4.2),
+        "\"tipo\" = 'valvula'",
+        "Válvula (Valve)",
+    )
+
+
+def _linea(color: str, ancho: float, estilo: str = "solid"):
+    from qgis.core import QgsLineSymbol
+
+    return QgsLineSymbol.createSimple(
+        {"color": color, "width": str(ancho), "line_style": estilo}
+    )
+
+
+def _regla(simbolo, filtro: str, etiqueta: str):
+    from qgis.core import QgsRuleBasedRenderer
+
+    return QgsRuleBasedRenderer.Rule(simbolo, 0, 0, filtro, etiqueta)
+
+
+def _lista_sql(valores) -> str:
+    return ", ".join(f"'{v}'" for v in valores)
+
+
+def estilo_tipos_nodo(capa_nodos: QgsVectorLayer) -> None:
+    """Un icono por tipo de nodo. Es lo que se ve mientras se dibuja."""
+    from qgis.core import QgsCategorizedSymbolRenderer, QgsRendererCategory
+
+    try:
+        categorias = [
+            QgsRendererCategory(tipo, _marcador_de(s), s.etiqueta)
+            for tipo, s in SIMBOLOS_NODO.items()
+        ]
+        categorias.append(
+            QgsRendererCategory("", _marcador("circle", "#94a3b8", 1.4), "otros")
+        )
+        capa_nodos.setRenderer(QgsCategorizedSymbolRenderer("tipo", categorias))
+        capa_nodos.triggerRepaint()
+    except Exception:  # noqa: BLE001 - la simbología nunca bloquea el trabajo
+        pass
+
+
+def estilo_presiones(capa_nodos: QgsVectorLayer) -> None:
+    """Presión por colores, pero la fuente y el bombeo conservan su icono.
+
+    Con un graduado puro, el reservorio y la succión de la bomba se pintaban
+    como un nodo más y se perdían entre los emisores justo cuando hay que
+    localizarlos.
+    """
+    from qgis.core import QgsRuleBasedRenderer
+
+    try:
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        for tipo in TIPOS_ESPECIALES:
+            simbolo = SIMBOLOS_NODO[tipo]
+            raiz.appendChild(
+                _regla(
+                    _marcador_de(simbolo),
+                    f"\"tipo\" = '{tipo}'",
+                    simbolo.etiqueta,
+                )
+            )
+        resto = f"\"tipo\" NOT IN ({_lista_sql(TIPOS_ESPECIALES)}) OR \"tipo\" IS NULL"
+        for lo, hi, color, etiqueta in _RAMPAS["presion"]:
+            filtro = f'({resto}) AND "presion" >= {lo} AND "presion" < {hi}'
+            raiz.appendChild(_regla(_marcador("circle", color, 2.2), filtro, etiqueta))
+        capa_nodos.setRenderer(QgsRuleBasedRenderer(raiz))
+        capa_nodos.triggerRepaint()
+    except Exception:  # noqa: BLE001
+        capa_nodos.setRenderer(
+            _renderer_graduado(capa_nodos, "presion", _RAMPAS["presion"])
+        )
+        capa_nodos.triggerRepaint()
+
+
+def estilo_velocidades(capa_tramos: QgsVectorLayer) -> None:
+    """Velocidad por colores, con la bomba aparte: ahí no hay velocidad."""
+    from qgis.core import QgsRuleBasedRenderer
+
+    try:
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        raiz.appendChild(_regla_bomba())
+        raiz.appendChild(_regla_valvula())
+        for lo, hi, color, etiqueta in _RAMPAS["v_ms"]:
+            filtro = f"\"tipo\" <> 'bomba' AND \"v_ms\" >= {lo} AND \"v_ms\" < {hi}"
+            raiz.appendChild(_regla(_linea(color, 1.0), filtro, etiqueta))
+        capa_tramos.setRenderer(QgsRuleBasedRenderer(raiz))
+        capa_tramos.triggerRepaint()
+    except Exception:  # noqa: BLE001
+        capa_tramos.setRenderer(_renderer_graduado(capa_tramos, "v_ms", _RAMPAS["v_ms"]))
+        capa_tramos.triggerRepaint()
+
+
+def estilo_diametros(capa_tramos: QgsVectorLayer) -> None:
+    """Ancho de línea proporcional al diámetro, con la bomba destacada."""
+    from qgis.core import (
+        QgsProperty,
+        QgsRuleBasedRenderer,
+        QgsSingleSymbolRenderer,
+        QgsSymbolLayer,
+    )
+
+    simbolo = QgsSymbol.defaultSymbol(capa_tramos.geometryType())
+    propiedad = buscar_enum(QgsSymbolLayer, "PropertyStrokeWidth")
+    if propiedad is None:          # QGIS 4: Qgis.Property.StrokeWidth
+        from qgis.core import Qgis
+
+        propiedad = Qgis.Property.StrokeWidth
+    simbolo.symbolLayer(0).setDataDefinedProperty(
+        propiedad,
+        QgsProperty.fromExpression(
+            'coalesce(scale_linear("di_mm", 10, 300, 0.3, 3.0), 0.5)'
+        ),
+    )
+    simbolo.setColor(QColor("#1e40af"))
+    try:
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        raiz.appendChild(_regla_bomba())
+        raiz.appendChild(_regla_valvula())
+        resto = _regla(simbolo, "", "Tubería (ancho ∝ diámetro)")
+        resto.setIsElse(True)
+        raiz.appendChild(resto)
+        capa_tramos.setRenderer(QgsRuleBasedRenderer(raiz))
+    except Exception:  # noqa: BLE001
+        capa_tramos.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    capa_tramos.triggerRepaint()
+
+
+def estilo_gradientes(capa_tramos: QgsVectorLayer) -> None:
+    """Pérdida de carga unitaria por colores, con la bomba aparte."""
+    from qgis.core import QgsRuleBasedRenderer
+
+    try:
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        raiz.appendChild(_regla_bomba())
+        raiz.appendChild(_regla_valvula())
+        for lo, hi, color, etiqueta in _RAMPAS["j_mkm"]:
+            filtro = f"\"tipo\" <> 'bomba' AND \"j_mkm\" >= {lo} AND \"j_mkm\" < {hi}"
+            raiz.appendChild(_regla(_linea(color, 1.1), filtro, f"{etiqueta} m/km"))
+        capa_tramos.setRenderer(QgsRuleBasedRenderer(raiz))
+        capa_tramos.triggerRepaint()
+    except Exception:  # noqa: BLE001
+        capa_tramos.setRenderer(
+            _renderer_graduado(capa_tramos, "j_mkm", _RAMPAS["j_mkm"])
+        )
+        capa_tramos.triggerRepaint()
+
+
+def estilo_caudales(capa_tramos: QgsVectorLayer) -> None:
+    """Ancho de línea proporcional al caudal: se ve el reparto de un vistazo.
+
+    Es la vista que enseña si el agua va por donde se pensaba. Un ramal que
+    debería llevar la mitad del caudal y sale fino delata un diámetro mal puesto
+    o un tramo con el sentido invertido.
+    """
+    from qgis.core import (
+        QgsProperty,
+        QgsRuleBasedRenderer,
+        QgsSingleSymbolRenderer,
+        QgsSymbolLayer,
+    )
+
+    simbolo = QgsSymbol.defaultSymbol(capa_tramos.geometryType())
+    propiedad = buscar_enum(QgsSymbolLayer, "PropertyStrokeWidth")
+    if propiedad is None:
+        from qgis.core import Qgis
+
+        propiedad = Qgis.Property.StrokeWidth
+    simbolo.symbolLayer(0).setDataDefinedProperty(
+        propiedad,
+        QgsProperty.fromExpression(
+            'coalesce(scale_linear(abs("q_ls"), 0, '
+            'coalesce(maximum(abs("q_ls")), 1), 0.3, 3.4), 0.4)'
+        ),
+    )
+    simbolo.setColor(QColor("#0e7490"))
+    try:
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        raiz.appendChild(_regla_bomba())
+        raiz.appendChild(_regla_valvula())
+        resto = _regla(simbolo, "", "Caudal (ancho ∝ L/s)")
+        resto.setIsElse(True)
+        raiz.appendChild(resto)
+        capa_tramos.setRenderer(QgsRuleBasedRenderer(raiz))
+    except Exception:  # noqa: BLE001
+        capa_tramos.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    capa_tramos.triggerRepaint()
+
+
+def estilo_emisores_bajos(capa_nodos: QgsVectorLayer) -> None:
+    """Los emisores que no llegan a su presión: aspa roja y bien visible.
+
+    Esta capa va filtrada, así que si no se ve nada es que no hay ninguno, que
+    es exactamente la respuesta que se busca.
+    """
+    from qgis.core import QgsSingleSymbolRenderer
+
+    simbolo = _marcador("cross2", "#b91c1c", 3.6)
+    try:
+        simbolo.symbolLayer(0).setStrokeWidth(0.8)
+    except (AttributeError, RuntimeError):
+        pass
+    capa_nodos.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    capa_nodos.triggerRepaint()
+
+
+def estilo_sectores(capa: QgsVectorLayer) -> None:
+    """Relleno transparente y borde grueso: el sector no debe tapar la red."""
+    from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
+
+    try:
+        simbolo = QgsFillSymbol.createSimple(
+            {
+                "color": "0,0,0,0",
+                "outline_color": "#15803d",
+                "outline_width": "0.8",
+                "outline_style": "dash",
+            }
+        )
+    except Exception:  # noqa: BLE001 - simbología es cosmética, nunca bloquea
+        return
+    capa.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    try:
+        capa.setLabelsEnabled(False)
+    except AttributeError:
+        pass
+    capa.triggerRepaint()
+
+
+def resumen_html(red: Red, res_solver=None, res_adt=None, motor: str = "") -> str:
+    """Informe compacto en HTML para mostrar en el panel de resultados."""
+    p = red.parametros
+    filas = []
+
+    def fila(k, v):
+        filas.append(f"<tr><td style='padding:2px 10px 2px 0'>{k}</td><td><b>{v}</b></td></tr>")
+
+    fila("Nodos", len(red.nodos))
+    fila("Tramos", len(red.tramos))
+    fila("Emisores", len(red.emisores()))
+    fila("Caudal de diseño", f"{red.caudal_total_m3s() * 1000:.2f} L/s")
+    # Solo tubería. La bomba y la válvula se dibujan con dos clics —hacen falta
+    # dos nodos— y de ahí les queda una longitud de dibujo, pero en EPANET son
+    # puntos y en el metrado no existen. Sumarlas hacía que este total no
+    # cuadrara con el metrado de más abajo, que sí las excluye.
+    fila("Longitud de tuberías", f"{sum(t.longitud for t in red.tuberias()):.1f} m")
+    especiales = len(red.bombas()) + len(red.valvulas())
+    if especiales:
+        fila(
+            "Bombas y válvulas",
+            f"{especiales} (no suman metros: en EPANET son puntos)",
+        )
+
+    if res_solver is not None:
+        fila("Presión mínima", f"{res_solver.presion_min:.2f} m ({res_solver.nodo_critico})")
+        fila("Presión máxima", f"{res_solver.presion_max:.2f} m")
+        bajo = getattr(res_solver, "emisores_bajo_minimo", 0)
+        total = getattr(res_solver, "emisores_totales", 0)
+        if bajo and total:
+            pct = 100.0 * bajo / total
+            fila(
+                "<span style='color:#b91c1c'>Emisores bajo su presión mínima</span>",
+                f"<span style='color:#b91c1c'>{bajo} de {total} ({pct:.0f} %) — "
+                f"mínimo {res_solver.presion_min_requerida:.1f} m</span>",
+            )
+        if res_solver.cu:
+            if getattr(res_solver, "uniformidad_impuesta", False):
+                fila(
+                    "CU / DU",
+                    "100 % <i>impuesto</i>: todos los emisores llevan caudal fijo, "
+                    "así que la uniformidad no es un resultado del cálculo",
+                )
+            else:
+                fila("CU (Christiansen)", f"{res_solver.cu:.1f} %")
+                fila("DU (cuarto bajo)", f"{res_solver.du:.1f} %")
+                fila("Variación de caudal", f"{res_solver.qvar:.1f} %")
+
+    if res_adt is not None:
+        fila("ADT", f"{res_adt.adt:.2f} m")
+        fila("Potencia al eje", f"{res_adt.potencia_eje_kw:.2f} kW ({res_adt.potencia_hp:.1f} HP)")
+
+    velocidades = [t.velocidad for t in red.tramos.values() if t.velocidad]
+    if velocidades:
+        fila("Velocidad máx.", f"{max(velocidades):.2f} m/s (límite {p.v_max:.2f})")
+
+    encabezado = "Resumen de la red"
+    if motor:
+        encabezado += f" <span style='font-weight:normal'>({motor})</span>"
+    html = [f"<h3>{encabezado}</h3><table>", *filas, "</table>"]
+
+    longitudes = red.resumen_longitudes()
+    if longitudes:
+        html.append("<h4>Metrado de tuberías</h4><table>")
+        for etiqueta, metros in longitudes.items():
+            html.append(
+                f"<tr><td style='padding:2px 10px 2px 0'>{etiqueta}</td>"
+                f"<td><b>{metros:,.1f} m</b></td></tr>"
+            )
+        html.append("</table>")
+        costo = red.costo_tuberias()
+        if costo > 0:
+            html.append(f"<p>Costo de tuberías: <b>{costo:,.2f}</b></p>")
+
+    return "".join(html)

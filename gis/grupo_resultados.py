@@ -1,0 +1,392 @@
+"""Las capas de resultados, en su propio grupo del panel de capas.
+
+Hasta la 0.8 el análisis reescribía la simbología de `red_nodos` y `red_tramos`:
+al calcular, el mapa de diámetros con el que se había diseñado desaparecía y en
+su lugar salían las presiones. Eso obliga a elegir entre ver el diseño o ver el
+resultado, y en una revisión hacen falta los dos.
+
+Ahora las capas de diseño se quedan como estaban y los resultados van a un grupo
+llamado **Resultados**, con una capa por magnitud. Son las mismas tablas —el
+mismo GeoPackage, los mismos registros— vistas con otra simbología, así que no
+se duplica ni un dato: lo que se duplica es la vista.
+
+Solo la primera capa del grupo queda encendida. Con las cinco a la vez el mapa
+sería ilegible, y apagarlas una a una es más trabajo que encender la que se
+quiere mirar.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, List, Optional, Tuple
+
+from qgis.core import QgsProject, QgsVectorLayer
+
+from . import resultados as res_mod
+
+NOMBRE_GRUPO = "Resultados"
+
+
+@dataclass(frozen=True)
+class CapaResultado:
+    """Una vista de los resultados: qué capa, cómo se pinta y qué filtra."""
+
+    titulo: str
+    origen: str                 # "nodos" | "tramos"
+    estilo: str                 # nombre de la función de `gis.resultados`
+    filtro: str = ""            # expresión del proveedor, o vacío
+    encendida: bool = False
+    ayuda: str = ""
+
+
+#: El orden es el del panel de capas, de arriba abajo. La presión va primero
+#: porque es la que se mira siempre; las alertas, al final, porque solo
+#: interesan cuando hay algo que mirar.
+CAPAS: Tuple[CapaResultado, ...] = (
+    CapaResultado(
+        "Presión en los nodos (m.c.a.)",
+        "nodos",
+        "estilo_presiones",
+        encendida=True,
+        ayuda="Presión por colores. La fuente y el bombeo conservan su icono.",
+    ),
+    CapaResultado(
+        "Velocidad en las tuberías (m/s)",
+        "tramos",
+        "estilo_velocidades",
+        ayuda="Verde entre 0.3 y 1.5 m/s; rojo por encima de 2.",
+    ),
+    CapaResultado(
+        "Pérdida de carga (m/km)",
+        "tramos",
+        "estilo_gradientes",
+        ayuda="Gradiente hidráulico: dónde se está yendo la presión.",
+    ),
+    CapaResultado(
+        "Caudal (L/s)",
+        "tramos",
+        "estilo_caudales",
+        ayuda="Ancho de línea proporcional al caudal que lleva la tubería.",
+    ),
+    CapaResultado(
+        "Emisores por debajo de su presión",
+        "nodos",
+        "estilo_emisores_bajos",
+        filtro="\"tipo\" = 'emisor' AND \"presion\" < \"p_req\"",
+        ayuda="Los que no llegan a su presión nominal: ahí baja la uniformidad.",
+    ),
+)
+
+
+def titulos() -> List[str]:
+    return [c.titulo for c in CAPAS]
+
+
+# ---------------------------------------------------------------------------
+# Construcción del grupo
+# ---------------------------------------------------------------------------
+
+
+def _raiz():
+    """Árbol de capas del proyecto, o None si esta versión no lo expone."""
+    try:
+        proyecto = QgsProject.instance()
+    except (RuntimeError, AttributeError):
+        return None
+    obtener = getattr(proyecto, "layerTreeRoot", None)
+    if obtener is None:
+        return None
+    try:
+        return obtener()
+    except (RuntimeError, AttributeError, TypeError):
+        return None
+
+
+def buscar_grupo(nombre: str = NOMBRE_GRUPO):
+    raiz = _raiz()
+    if raiz is None:
+        return None
+    try:
+        return raiz.findGroup(nombre)
+    except (RuntimeError, AttributeError):
+        return None
+
+
+def quitar_grupo(nombre: str = NOMBRE_GRUPO) -> int:
+    """Borra el grupo y sus capas del proyecto. Devuelve cuántas quitó.
+
+    Las capas del grupo son vistas de las mismas tablas, así que quitarlas no
+    toca ni un dato: es como cerrar una ventana.
+    """
+    grupo = buscar_grupo(nombre)
+    if grupo is None:
+        return 0
+    proyecto = QgsProject.instance()
+    ids = [n.layerId() for n in grupo.findLayers()]
+    for identificador in ids:
+        try:
+            proyecto.removeMapLayer(identificador)
+        except (RuntimeError, AttributeError):
+            continue
+    padre = grupo.parent()
+    if padre is not None:
+        padre.removeChildNode(grupo)
+    return len(ids)
+
+
+def _duplicar(capa: QgsVectorLayer, titulo: str) -> Optional[QgsVectorLayer]:
+    """Otra vista de la misma tabla, sin copiar los datos.
+
+    Se construye desde el mismo origen que la capa de diseño, de modo que las
+    dos leen el mismo GeoPackage: al recalcular, las dos se enteran. Con capas
+    en memoria eso no vale —el origen no lleva los registros—, así que ahí se
+    clona, que es lo único posible.
+    """
+    if capa is None:
+        return None
+    try:
+        proveedor = capa.dataProvider().name()
+        nueva = QgsVectorLayer(capa.source(), titulo, proveedor)
+        if nueva.isValid() and (proveedor != "memory" or nueva.featureCount()):
+            return nueva
+    except (RuntimeError, AttributeError, TypeError):
+        pass
+    try:
+        clon = capa.clone()
+        clon.setName(titulo)
+        return clon
+    except (RuntimeError, AttributeError, TypeError):
+        return None
+
+
+def _aplicar_estilo(capa: QgsVectorLayer, nombre: str) -> bool:
+    funcion: Optional[Callable] = getattr(res_mod, nombre, None)
+    if funcion is None:
+        return False
+    try:
+        funcion(capa)
+    except Exception:  # noqa: BLE001 - una simbología no puede tumbar el grupo
+        return False
+    return True
+
+
+def publicar(
+    capa_nodos: QgsVectorLayer,
+    capa_tramos: QgsVectorLayer,
+    nombre: str = NOMBRE_GRUPO,
+) -> Tuple[int, List[str]]:
+    """Crea (o rehace) el grupo de resultados. Devuelve (cuántas, mensajes).
+
+    Se rehace entero en cada cálculo en lugar de actualizarse: así no quedan
+    capas de una simulación anterior mezcladas con las de esta, que es la clase
+    de confusión que hace tomar decisiones sobre números viejos.
+    """
+    mensajes: List[str] = []
+    if capa_nodos is None or capa_tramos is None:
+        return 0, ["No hay capas de red de las que sacar los resultados."]
+
+    raiz = _raiz()
+    if raiz is None:
+        return 0, ["No se pudo acceder al árbol de capas del proyecto."]
+
+    encendidas = _encendidas_actuales(nombre)
+    quitar_grupo(nombre)
+    grupo = raiz.insertGroup(0, nombre)
+    if grupo is None:
+        return 0, [f"No se pudo crear el grupo «{nombre}»."]
+
+    proyecto = QgsProject.instance()
+    creadas = 0
+    for spec in CAPAS:
+        base = capa_nodos if spec.origen == "nodos" else capa_tramos
+        capa = _duplicar(base, spec.titulo)
+        if capa is None or not capa.isValid():
+            mensajes.append(f"No se pudo crear la vista «{spec.titulo}».")
+            continue
+        if spec.filtro:
+            try:
+                capa.setSubsetString(spec.filtro)
+            except (RuntimeError, AttributeError):
+                mensajes.append(
+                    f"«{spec.titulo}» no admite filtro en este proveedor: "
+                    "se muestra sin filtrar."
+                )
+        if not _aplicar_estilo(capa, spec.estilo):
+            mensajes.append(f"«{spec.titulo}» se quedó con la simbología por defecto.")
+        if spec.ayuda:
+            try:
+                capa.setAbstract(spec.ayuda)
+            except (RuntimeError, AttributeError):
+                pass
+        proyecto.addMapLayer(capa, False)
+        nodo = grupo.addLayer(capa)
+        if nodo is not None:
+            # al rehacer el grupo se respeta lo que el usuario tenía encendido
+            visible = encendidas.get(spec.titulo, spec.encendida)
+            nodo.setItemVisibilityChecked(visible)
+        creadas += 1
+
+    try:
+        grupo.setExpanded(True)
+    except (RuntimeError, AttributeError):
+        pass
+
+    if creadas:
+        mensajes.insert(
+            0,
+            f"Grupo «{nombre}» con {creadas} capa(s) de resultados. Las capas de "
+            "diseño conservan su simbología.",
+        )
+    return creadas, mensajes
+
+
+def _encendidas_actuales(nombre: str) -> dict:
+    """Qué capas del grupo tenía encendidas el usuario, para no perdérselo."""
+    grupo = buscar_grupo(nombre)
+    if grupo is None:
+        return {}
+    estado = {}
+    for nodo in grupo.findLayers():
+        capa = nodo.layer()
+        if capa is not None:
+            try:
+                estado[capa.name()] = nodo.isVisible()
+            except (RuntimeError, AttributeError):
+                continue
+    return estado
+
+
+# ---------------------------------------------------------------------------
+# Resultados turno por turno
+# ---------------------------------------------------------------------------
+
+NOMBRE_GRUPO_TURNOS = "Turnos de riego"
+
+
+def _copiar_a_memoria(capa: QgsVectorLayer, ids, esquema: str, titulo: str):
+    """Copia en memoria los elementos cuyo `id` está en la lista.
+
+    Aquí no vale duplicar la vista como en el grupo «Resultados»: dos vistas de
+    la misma tabla enseñan los mismos números, y lo que hay que comparar son
+    resultados **distintos** sobre los mismos elementos. Así que cada turno se
+    lleva su propia copia, con sus presiones y sus caudales, y se le quitan los
+    elementos que en ese turno no riegan: de un vistazo se ve qué parte de la
+    red está trabajando.
+    """
+    from qgis.core import QgsFeature
+
+    from . import capas as capas_mod
+
+    origen = capas_mod.CAPA_NODOS if esquema == "nodos" else capas_mod.CAPA_TRAMOS
+    geometria = "Point" if esquema == "nodos" else "LineString"
+    epsg = 32718
+    try:
+        codigo = capa.crs().postgisSrid()
+        if codigo:
+            epsg = codigo
+    except (AttributeError, RuntimeError, TypeError):
+        pass
+
+    copia = capas_mod.crear_capa_memoria(origen, geometria, epsg)
+    if copia is None or not copia.isValid():
+        return None
+    copia.setName(titulo)
+
+    quiero = set(ids)
+    nombres = [n for n in copia.fields().names() if n != "fid"]
+    nuevas = []
+    for f in capa.getFeatures():
+        if str(f["id"] or "") not in quiero:
+            continue
+        nueva = QgsFeature(copia.fields())
+        nueva.setGeometry(f.geometry())
+        for nombre in nombres:
+            try:
+                nueva[nombre] = f[nombre]
+            except (KeyError, IndexError, ValueError):
+                continue
+        nuevas.append(nueva)
+    copia.dataProvider().addFeatures(nuevas)
+    copia.updateExtents()
+    return copia
+
+
+#: Qué se enseña de cada turno. La presión es la que importa: un turno puede
+#: cumplir de sobra y el siguiente dejar seco el sector del fondo.
+VISTAS_TURNO = (
+    ("presión", "nodos", "estilo_presiones", True),
+    ("velocidad", "tramos", "estilo_velocidades", False),
+)
+
+
+def publicar_turnos(
+    capa_nodos: QgsVectorLayer,
+    capa_tramos: QgsVectorLayer,
+    redes,
+    nombre: str = NOMBRE_GRUPO_TURNOS,
+) -> Tuple[int, List[str]]:
+    """Un subgrupo por turno con la red que riega en él, ya calculada.
+
+    `redes` es [(número de turno, red recortada y resuelta), …].
+    """
+    mensajes: List[str] = []
+    if capa_nodos is None or capa_tramos is None:
+        return 0, ["No hay capas de red de las que sacar los turnos."]
+    if not redes:
+        return 0, ["No hay turnos que publicar."]
+
+    raiz = _raiz()
+    if raiz is None:
+        return 0, ["No se pudo acceder al árbol de capas del proyecto."]
+
+    quitar_grupo(nombre)
+    grupo = raiz.insertGroup(0, nombre)
+    if grupo is None:
+        return 0, [f"No se pudo crear el grupo «{nombre}»."]
+
+    proyecto = QgsProject.instance()
+    creadas = 0
+    for numero, red in redes:
+        sub = grupo.addGroup(f"Turno {numero}")
+        if sub is None:
+            continue
+        copias = {
+            "nodos": _copiar_a_memoria(
+                capa_nodos, red.nodos, "nodos", f"T{numero} · presión"
+            ),
+            "tramos": _copiar_a_memoria(
+                capa_tramos, red.tramos, "tramos", f"T{numero} · velocidad"
+            ),
+        }
+        if copias["nodos"] is None or copias["tramos"] is None:
+            mensajes.append(f"No se pudieron crear las capas del turno {numero}.")
+            continue
+        # los resultados del turno se escriben en SU copia; si no, las capas
+        # de todos los turnos enseñarían los números del último cálculo
+        res_mod.volcar_resultados(copias["nodos"], copias["tramos"], red)
+
+        for etiqueta, esquema, estilo, encendida in VISTAS_TURNO:
+            copia = copias[esquema]
+            if not _aplicar_estilo(copia, estilo):
+                mensajes.append(f"«T{numero} · {etiqueta}» sin simbología.")
+            proyecto.addMapLayer(copia, False)
+            nodo = sub.addLayer(copia)
+            if nodo is not None:
+                nodo.setItemVisibilityChecked(encendida and numero == 1)
+            creadas += 1
+        try:
+            sub.setExpanded(numero == 1)
+        except (RuntimeError, AttributeError):
+            pass
+
+    try:
+        grupo.setExpanded(True)
+    except (RuntimeError, AttributeError):
+        pass
+    if creadas:
+        mensajes.insert(
+            0,
+            f"Grupo «{nombre}» con {creadas} capa(s): la red de cada turno con "
+            "sus propios resultados.",
+        )
+    return creadas, mensajes
