@@ -610,7 +610,7 @@ class TestContraEpanet(unittest.TestCase):
 
 
 class TestNombresDeValvula(unittest.TestCase):
-    """Los nombres de la traducción de epanet-js, en el orden de EPANET."""
+    """Los nombres en castellano, en el orden de EPANET."""
 
     def test_etiqueta_con_sigla_y_nombre(self):
         self.assertEqual(TipoValvula.PRV.etiqueta, "PRV (Válvula Reductora de Presión)")

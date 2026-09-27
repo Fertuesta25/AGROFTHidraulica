@@ -4234,7 +4234,7 @@ class TestVentanasDeElementos(unittest.TestCase):
         finally:
             d.deleteLater()
 
-    def test_la_lista_usa_los_nombres_de_epanet_js_en_su_orden(self):
+    def test_la_lista_usa_los_nombres_en_castellano_en_el_orden_de_epanet(self):
         from agroft_hidraulica.gui.dialogo_elementos import DialogoValvula
 
         d = DialogoValvula(None)

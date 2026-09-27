@@ -67,7 +67,7 @@ class TipoValvula(str, Enum):
 
     @property
     def nombre(self) -> str:
-        """Nombre en castellano, el mismo que usa la traducción de epanet-js."""
+        """Nombre en castellano, el que se muestra junto a la sigla de EPANET."""
         return {
             TipoValvula.PRV: "Válvula Reductora de Presión",
             TipoValvula.PSV: "Válvula de Mantenimiento de Presión",
@@ -96,7 +96,7 @@ class TipoValvula(str, Enum):
         }[self]
 
 
-#: El orden en que EPANET (y epanet-js) presenta las válvulas en sus listas.
+#: El orden en que EPANET presenta las válvulas en sus listas.
 ORDEN_VALVULAS = (
     TipoValvula.PRV,
     TipoValvula.PSV,

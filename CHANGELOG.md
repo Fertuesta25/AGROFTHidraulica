@@ -8,7 +8,7 @@ COMO TRABAJA CADA EMISOR. ESTADO EN EL MAPA: cada emisor guarda el porcentaje de
 
 ## 0.21.1
 
-LAS VALVULAS CON LOS NOMBRES DE EPANET-JS. La lista de tipos de valvula, el formulario de atributos, el metrado y los avisos usan ahora la traduccion al castellano de epanet-js, con la sigla de EPANET delante: PRV (Valvula Reductora de Presion), PSV (Valvula de Mantenimiento de Presion), FCV (Valvula de Control de Caudal), PBV (Valvula Rompedora de Presion), TCV (Valvula de Regulacion por Estrangulamiento), GPV (Valvula de Proposito General) y PCV (Valvula de Control Posicional). Van en el orden en que las presenta EPANET, no en el orden interno del plugin. Quien pase de epanet-js a QGIS encuentra los mismos nombres. 1383 pruebas.
+LAS VALVULAS CON SU NOMBRE EN CASTELLANO. La lista de tipos de valvula, el formulario de atributos, el metrado y los avisos usan ahora el nombre completo de cada valvula, con la sigla de EPANET delante: PRV (Valvula Reductora de Presion), PSV (Valvula de Mantenimiento de Presion), FCV (Valvula de Control de Caudal), PBV (Valvula Rompedora de Presion), TCV (Valvula de Regulacion por Estrangulamiento), GPV (Valvula de Proposito General) y PCV (Valvula de Control Posicional). Van en el orden en que las presenta EPANET, no en el orden interno del plugin. 1383 pruebas.
 
 ## 0.21.0
 
