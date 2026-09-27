@@ -148,6 +148,8 @@ class PanelHidraulica(QDockWidget):
     dimensionarRed = pyqtSignal()
     comprobarMotor = pyqtSignal()
     abrirFichaBomba = pyqtSignal()
+    elegirEtiquetas = pyqtSignal()
+    alternarFlechas = pyqtSignal(bool)
 
     def __init__(self, iface, parent=None):
         super().__init__("AGROFT Hidráulica", parent)
@@ -444,6 +446,8 @@ class PanelHidraulica(QDockWidget):
         w = QWidget()
         v = QVBoxLayout(w)
 
+        v.addWidget(self._grupo_replanteo())
+
         g_sec = QGroupBox("Sector de riego")
         f = QFormLayout(g_sec)
         self.cmb_sector = QComboBox()
@@ -643,6 +647,38 @@ class PanelHidraulica(QDockWidget):
     # ------------------------------------------------------------------
     # bomba
     # ------------------------------------------------------------------
+
+    def _grupo_replanteo(self) -> QGroupBox:
+        """Dibujo a medida: la dirección la apunta el ratón, la medida el número.
+
+        Va la primera de la pestaña y con su propio título porque es una forma de
+        dibujar, no un parámetro de la tubería: enterrada al final del grupo de
+        la conducción no la encontraba nadie.
+        """
+        g = QGroupBox("Dibujo a medida (tipo CAD)")
+        f = QFormLayout(g)
+
+        self.spn_longitud_fija = _spin(0.0, 5000.0, 0.0, 10.0, 2, "m")
+        self.spn_longitud_fija.setSpecialValueText("libre (la pone el ratón)")
+        self.spn_longitud_fija.setToolTip(
+            "Cada clic deja un tramo de esta longitud exacta en la dirección del "
+            "cursor. Con 0 se dibuja a pulso, como siempre."
+        )
+        f.addRow("Longitud por vértice:", self.spn_longitud_fija)
+
+        ayuda = QLabel(
+            "Al dibujar la <b>tubería de conducción</b>:<br>"
+            "• <b>Teclee los metros y pulse Intro</b> y el vértice cae a esa "
+            "distancia exacta, en la dirección del cursor. Teclear <b>0</b> e "
+            "Intro suelta la medida.<br>"
+            "• <b>Ctrl</b> libera un vértice y devuelve el enganche: es como se "
+            "cierra en un nodo que ya existe.<br>"
+            "• <b>Mayús</b> ajusta la dirección a múltiplos de 15°."
+        )
+        ayuda.setWordWrap(True)
+        ayuda.setStyleSheet("color:#475569")
+        f.addRow(ayuda)
+        return g
 
     def _grupo_bomba(self) -> QGroupBox:
         g = QGroupBox("Bomba")
@@ -893,10 +929,59 @@ class PanelHidraulica(QDockWidget):
         h.addWidget(self.btn_motor)
         v.addLayout(h)
 
+        v.addWidget(self._grupo_etiquetas())
+
         self.resumen = QTextBrowser()
         self.resumen.setMinimumHeight(120)
         v.addWidget(self.resumen, 1)
         return w
+
+    def _grupo_etiquetas(self) -> QGroupBox:
+        """Las etiquetas del plano, aquí y no solo en el menú de la barra.
+
+        Se pidieron «en la pestaña de análisis», que es donde se mira después de
+        calcular: es el momento en que uno quiere ver los números sobre el mapa.
+        El botón abre la misma ventana que el menú, así que no hay dos sitios
+        que mantener, solo dos puertas.
+        """
+        g = QGroupBox("Etiquetas del plano")
+        v = QVBoxLayout(g)
+
+        self.lbl_etiquetas = QLabel("")
+        self.lbl_etiquetas.setWordWrap(True)
+        self.lbl_etiquetas.setStyleSheet("color:#475569")
+        v.addWidget(self.lbl_etiquetas)
+
+        self.chk_flechas = QCheckBox("Flecha del sentido del flujo")
+        self.chk_flechas.setToolTip(
+            "Una punta de flecha en el medio de cada tramo, como el «Flow arrow» "
+            "de EPANET. Se aplica al momento sobre el grupo «Resultados»."
+        )
+        self.chk_flechas.toggled.connect(self.alternarFlechas.emit)
+        v.addWidget(self.chk_flechas)
+
+        self.btn_etiquetas = QPushButton("Elegir qué se etiqueta…")
+        self.btn_etiquetas.setToolTip(
+            "Caudal, velocidad, presión, carga, demanda… sobre las capas del "
+            "grupo «Resultados», con el tamaño de letra y el halo."
+        )
+        self.btn_etiquetas.clicked.connect(self.elegirEtiquetas.emit)
+        v.addWidget(self.btn_etiquetas)
+        return g
+
+    def mostrar_etiquetas(self, opciones) -> None:
+        """Refleja en el panel lo que hay puesto. La casilla no reemite."""
+        from ..core import etiquetas as et_mod
+
+        if vivo(self.lbl_etiquetas):
+            # solo la primera letra: `capitalize()` pondría en minúsculas todo
+            # lo demás y dejaría «caudal (l/s)» donde dice «Caudal (L/s)»
+            texto = et_mod.resumen(opciones)
+            self.lbl_etiquetas.setText(texto[:1].upper() + texto[1:] + ".")
+        if vivo(self.chk_flechas):
+            anterior = self.chk_flechas.blockSignals(True)
+            self.chk_flechas.setChecked(bool(opciones.flechas))
+            self.chk_flechas.blockSignals(anterior)
 
     def _tab_adt(self) -> QWidget:
         w = QWidget()
@@ -1165,6 +1250,9 @@ class PanelHidraulica(QDockWidget):
             material=self.cmb_mat_tuberia.currentText(),
             pn_bar=self.cmb_pn_tuberia.currentData() if vivo(self.cmb_pn_tuberia) else None,
             tuberia=self.cmb_diam_tuberia.currentData(),
+            longitud_fija=(
+                self.spn_longitud_fija.value() if vivo(self.spn_longitud_fija) else 0.0
+            ),
         )
 
     def config_portalateral(self) -> ConfigPortalateral:

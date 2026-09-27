@@ -23,6 +23,7 @@ from qgis.core import (
 from ..core import geometria as geo
 from ..core.catalogo import CatalogoEmisores, Emisor
 from ..core.red import Red, TipoNodo, TipoTramo
+from .deshacer import escritura
 
 
 @dataclass
@@ -136,7 +137,7 @@ def cambiar_emisores(
         res.mensajes.append("Ninguno de los nodos indicados es un emisor.")
         return res
 
-    if not capa_nodos.dataProvider().changeAttributeValues(cambios):
+    if not escritura(capa_nodos).changeAttributeValues(cambios):
         res.mensajes.append("El proveedor de la capa rechazó el cambio.")
         return res
     capa_nodos.triggerRepaint()
@@ -477,7 +478,7 @@ def ajustar_longitud(
             largo_tramos[f.id()] = {i_long: round(absorbe_ahora, 3)}
 
     # --- 3. escribir -------------------------------------------------------
-    prov_n, prov_t = capa_nodos.dataProvider(), capa_tramos.dataProvider()
+    prov_n, prov_t = escritura(capa_nodos), escritura(capa_tramos)
     if geom_nodos and not prov_n.changeGeometryValues(geom_nodos):
         res.mensajes.append("No se pudieron mover los nodos.")
         return res
@@ -539,9 +540,9 @@ def borrar_cadena(
             a_borrar.discard(cadena[1])
     fids_n = [nodos[n].id() for n in a_borrar if n in nodos]
     if fids_t:
-        capa_tramos.dataProvider().deleteFeatures(fids_t)
+        escritura(capa_tramos).deleteFeatures(fids_t)
     if fids_n:
-        capa_nodos.dataProvider().deleteFeatures(fids_n)
+        escritura(capa_nodos).deleteFeatures(fids_n)
     capa_nodos.triggerRepaint()
     capa_tramos.triggerRepaint()
     return len(fids_n), len(fids_t)

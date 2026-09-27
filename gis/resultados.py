@@ -15,10 +15,21 @@ from qgis.core import (
 )
 
 from ..compat import buscar_enum, tipo_geometria
+from ..core.etiquetas import EXPR_GIRO_FLECHA
+from . import etiquetas as et_mod
 
 GEOM_LINEA = tipo_geometria("Line")
 
+#: La flecha del sentido: el verde azulado del modelo que pidió el usuario, y
+#: 3 mm. Tiene que verse encima de una línea de color sin taparla, y por debajo
+#: de 2.5 mm la muesca de la cola deja de distinguirse y el dardo parece un
+#: triángulo. El contorno oscuro que le pone `_marcador_svg` es lo que lo separa
+#: del fondo cuando cae sobre la copa de una palma, que es del mismo verde.
+COLOR_FLECHA = "#2E9E96"
+TAMANO_FLECHA_MM = 3.0
+
 from ..core.red import Red
+from .deshacer import escritura
 
 
 def volcar_resultados(
@@ -91,10 +102,10 @@ def volcar_resultados(
         cambios_t[f.id()] = d
 
     if cambios_n:
-        capa_nodos.dataProvider().changeAttributeValues(cambios_n)
+        escritura(capa_nodos).changeAttributeValues(cambios_n)
         capa_nodos.triggerRepaint()
     if cambios_t:
-        capa_tramos.dataProvider().changeAttributeValues(cambios_t)
+        escritura(capa_tramos).changeAttributeValues(cambios_t)
         capa_tramos.triggerRepaint()
     return len(cambios_n), len(cambios_t)
 
@@ -291,6 +302,26 @@ TIPOS_ESPECIALES = ("reservorio", "fuente", "tanque", "bombeo", "hidrante", "val
 COLOR_BOMBA = "#be1ebe"
 COLOR_VALVULA = "#b45309"
 
+#: Ancho de línea proporcional al diámetro interior.
+#:
+#: El diámetro va dividido entre 3 a propósito. Con el diámetro en bruto, el
+#: dominio 10..300 mm dejaba las líneas demasiado gruesas sobre la ortofoto y,
+#: peor, TODA tubería de más de 300 mm salía con el mismo grosor máximo: en un
+#: catálogo que llega a 475 mm interiores, los diámetros grandes dejaban de
+#: distinguirse justo en la matriz, que es donde importa. Dividiendo entre 3 el
+#: dominio cubre hasta 900 mm y el plano se lee.
+#:
+#: El `coalesce` es la red de seguridad: un tramo sin diámetro (una válvula, o
+#: una tubería recién dibujada) daría NULL y en QGIS una propiedad definida por
+#: datos que devuelve NULL pinta la línea con grosor cero, es decir invisible.
+EXPR_ANCHO_DIAMETRO = 'coalesce(scale_linear("di_mm"/3, 10, 300, 0.3, 3.0), 0.5)'
+
+#: Ancho de línea proporcional al caudal, referido al mayor de la red.
+EXPR_ANCHO_CAUDAL = (
+    'coalesce(scale_linear(abs("q_ls"), 0, '
+    'coalesce(maximum(abs("q_ls")), 1), 0.3, 3.4), 0.4)'
+)
+
 
 def _marcador_de(simbolo: SimboloNodo):
     """El marcador de un tipo de nodo: el SVG si está, si no la forma simple."""
@@ -345,7 +376,7 @@ def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
     a la que se revisa una red. El marcador central es lo que las señala, y es
     además lo que dibuja EPANET.
     """
-    from qgis.core import QgsLineSymbol, QgsMarkerLineSymbolLayer
+    from qgis.core import QgsLineSymbol
 
     base = _linea(color, ancho)
     ruta = ruta_simbolo(svg)
@@ -355,13 +386,29 @@ def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
         marcador = _marcador_svg(ruta, tamano, color)
         if marcador is None:
             return base
-        capa = QgsMarkerLineSymbolLayer()
-        capa.setSubSymbol(marcador)
-        centro = buscar_enum(type(capa), "CentralPoint")
-        if centro is None:
-            from qgis.core import Qgis
+        capa = _capa_marcador_central(marcador)
+        if capa is None:
+            return base
+        simbolo = QgsLineSymbol()
+        simbolo.changeSymbolLayer(0, base.symbolLayer(0).clone())
+        simbolo.appendSymbolLayer(capa)
+        return simbolo
+    except Exception:  # noqa: BLE001 - sin marcador, la línea de color basta
+        return base
 
-            centro = Qgis.MarkerLinePlacement.CentralPoint
+
+def _capa_marcador_central(marcador, rotar: bool = False):
+    """Un marcador solo, en el punto medio del tramo. Es como lo dibuja EPANET.
+
+    `rotar` hace que el marcador siga la dirección de la línea, que es lo que
+    convierte un triángulo en una flecha de sentido.
+    """
+    from qgis.core import QgsMarkerLineSymbolLayer
+
+    capa = QgsMarkerLineSymbolLayer()
+    capa.setSubSymbol(marcador)
+    centro = et_mod.colocacion_de_marcador()
+    if centro is not None:
         # en QGIS 3.24+ es setPlacements (una máscara); antes, setPlacement
         for metodo in ("setPlacements", "setPlacement"):
             poner = getattr(capa, metodo, None)
@@ -371,12 +418,75 @@ def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
                     break
                 except (TypeError, ValueError):
                     continue
-        simbolo = QgsLineSymbol()
-        simbolo.changeSymbolLayer(0, base.symbolLayer(0).clone())
-        simbolo.appendSymbolLayer(capa)
-        return simbolo
-    except Exception:  # noqa: BLE001 - sin marcador, la línea de color basta
-        return base
+    if rotar:
+        for metodo in ("setRotateSymbols", "setRotateMarker"):
+            girar = getattr(capa, metodo, None)
+            if girar is not None:
+                try:
+                    girar(True)
+                    break
+                except (TypeError, ValueError):
+                    continue
+    return capa
+
+
+def estilo_flechas(capa_tramos: QgsVectorLayer) -> None:
+    """Solo la flecha del sentido del flujo, como el «Flow arrow» de EPANET.
+
+    La capa no pinta línea: va encima de la que se esté mirando —presión,
+    velocidad, caudal— y solo añade la punta de flecha en el medio de cada tramo.
+    Así el sentido se ve sin cambiar de vista y sin repetir la simbología.
+
+    La flecha gira con la línea, y cuando el caudal sale NEGATIVO se le suman
+    180°: un caudal negativo significa que el agua va al revés de como se dibujó
+    el tramo, y es justo el caso en el que leer el signo en la tabla se presta a
+    equivocarse. El giro va por propiedad definida por datos, de modo que se
+    recalcula en cada cálculo sin volver a tocar el estilo.
+    """
+    from qgis.core import QgsLineSymbol, QgsProperty, QgsSingleSymbolRenderer
+
+    marcador = _marcador_de_flecha()
+    propiedad = et_mod.propiedad_de_angulo()
+    if propiedad is not None:
+        try:
+            marcador.symbolLayer(0).setDataDefinedProperty(
+                propiedad, QgsProperty.fromExpression(EXPR_GIRO_FLECHA)
+            )
+        except (AttributeError, TypeError):
+            pass
+
+    simbolo = QgsLineSymbol([_capa_marcador_central(marcador, True)])
+    capa_tramos.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    capa_tramos.triggerRepaint()
+
+
+def _marcador_de_flecha():
+    """El dardo del sentido: el SVG propio y, si faltara, la punta de fábrica.
+
+    El dardo lleva la cola entrante —dos barbas y una muesca hacia el centro—
+    porque esa muesca es lo que hace que la figura se lea como un sentido y no
+    como un triángulo suelto. Se dibuja apuntando arriba en `gen_simbolos.py`,
+    que es lo que QGIS toma como ángulo cero.
+    """
+    from qgis.core import QgsMarkerSymbol, QgsSimpleMarkerSymbolLayer
+
+    ruta = ruta_simbolo("flecha")
+    if ruta:
+        simbolo = _marcador_svg(ruta, TAMANO_FLECHA_MM, COLOR_FLECHA)
+        if simbolo is not None:
+            return simbolo
+
+    marcador = QgsSimpleMarkerSymbolLayer()
+    forma = et_mod.forma_de_flecha()
+    if forma is not None:
+        marcador.setShape(forma)
+    marcador.setSize(TAMANO_FLECHA_MM)
+    marcador.setColor(QColor(COLOR_FLECHA))
+    try:
+        marcador.setStrokeColor(QColor(COLOR_FLECHA))
+    except (AttributeError, TypeError):
+        pass
+    return QgsMarkerSymbol([marcador])
 
 
 def _regla_bomba():
@@ -499,9 +609,7 @@ def estilo_diametros(capa_tramos: QgsVectorLayer) -> None:
         propiedad = Qgis.Property.StrokeWidth
     simbolo.symbolLayer(0).setDataDefinedProperty(
         propiedad,
-        QgsProperty.fromExpression(
-            'coalesce(scale_linear("di_mm", 10, 300, 0.3, 3.0), 0.5)'
-        ),
+        QgsProperty.fromExpression(EXPR_ANCHO_DIAMETRO),
     )
     simbolo.setColor(QColor("#1e40af"))
     try:
@@ -559,10 +667,7 @@ def estilo_caudales(capa_tramos: QgsVectorLayer) -> None:
         propiedad = Qgis.Property.StrokeWidth
     simbolo.symbolLayer(0).setDataDefinedProperty(
         propiedad,
-        QgsProperty.fromExpression(
-            'coalesce(scale_linear(abs("q_ls"), 0, '
-            'coalesce(maximum(abs("q_ls")), 1), 0.3, 3.4), 0.4)'
-        ),
+        QgsProperty.fromExpression(EXPR_ANCHO_CAUDAL),
     )
     simbolo.setColor(QColor("#0e7490"))
     try:

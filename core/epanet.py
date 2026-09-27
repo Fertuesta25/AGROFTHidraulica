@@ -18,7 +18,11 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -226,13 +230,24 @@ class ResultadoEpanet:
     ruta_rpt: str = ""
 
 
-def simular(
+#: Un cálculo a la vez. Los motores usan la API global del toolkit de EPANET,
+#: que no admite dos proyectos abiertos en paralelo, y el cálculo puede venir
+#: a la vez de la barra (en su tarea) y de la caja de Procesos (en la suya).
+_CANDADO = threading.Lock()
+
+
+def simular(*args, **kwargs) -> "ResultadoEpanet":
+    """Escribe el INP, corre EPANET y vuelca los resultados sobre `red`."""
+    with _CANDADO:
+        return _simular(*args, **kwargs)
+
+
+def _simular(
     red: Red,
     carpeta: Optional[str] = None,
     ruta_cli: Optional[str] = None,
     conservar_archivos: bool = True,
 ) -> ResultadoEpanet:
-    """Escribe el INP, corre EPANET y vuelca los resultados sobre `red`."""
     carpeta = carpeta or tempfile.mkdtemp(prefix="agroft_hid_")
     os.makedirs(carpeta, exist_ok=True)
     ruta_inp = os.path.join(carpeta, "red.inp")
@@ -323,17 +338,138 @@ def _correr_wntr(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
     return inp_mod.errores_rpt(ruta_rpt)
 
 
+class _SalidaPorHilo:
+    """`sys.stdout` que solo se queda con lo que escribe un hilo.
+
+    `contextlib.redirect_stdout` cambia la salida de todo el proceso: con el
+    cálculo en segundo plano se habría tragado lo que la consola de Python de
+    QGIS, u otro complemento, escribiera mientras tanto en el hilo principal.
+    """
+
+    def __init__(self, original, hilo: int):
+        self.original = original
+        self.hilo = hilo
+        self.texto: List[str] = []
+
+    def write(self, s):
+        if threading.get_ident() == self.hilo:
+            self.texto.append(s)
+            return len(s)
+        return self.original.write(s) if self.original is not None else len(s)
+
+    def flush(self):
+        if self.original is not None and threading.get_ident() != self.hilo:
+            self.original.flush()
+
+    def __getattr__(self, nombre):
+        return getattr(self.original, nombre)
+
+
+@contextmanager
+def _consola_de_este_hilo():
+    salida = _SalidaPorHilo(sys.stdout, threading.get_ident())
+    sys.stdout = salida
+    try:
+        yield salida
+    finally:
+        if sys.stdout is salida:
+            sys.stdout = salida.original
+
+
+@contextmanager
+def _warnings_de_epyt():
+    """Los warnings de epyt, sin tragarse los de nadie más.
+
+    `warnings.catch_warnings` también es de todo el proceso: lo que no venga
+    de epyt se vuelve a mostrar tal cual.
+    """
+    propios: List = []
+    with warnings.catch_warnings(record=True) as capturados:
+        warnings.simplefilter("always")
+        yield propios
+    for w in capturados:
+        # la carpeta del paquete, no cualquier archivo que se llame parecido
+        if "/epyt/" in (w.filename or "").replace("\\", "/").lower():
+            propios.append(w)
+        else:
+            warnings.showwarning(w.message, w.category, w.filename, w.lineno)
+
+
 def _correr_epyt(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
     from epyt import epanet as _epanet
 
-    # sin display_msg=False, epyt escribe su cabecera y su DOI en la consola de
-    # QGIS en cada cálculo
+    # epyt no lanza excepciones con los errores del toolkit: los emite como
+    # warnings. Si se silencian (display_warnings=False), un INP que EPANET
+    # rechaza con «Error 200» pasa como cálculo correcto y sin mensajes.
+    # Se capturan todos y se devuelven con la misma forma que las líneas del
+    # RPT de los otros motores («Error 200: ...», «WARNING: ...»), que es lo
+    # que `simular()` mira para decidir si el cálculo vale.
+    mensajes: List[str] = []
+
+    def _recoger(capturados) -> None:
+        for w in capturados:
+            texto = str(w.message).strip()
+            if not texto:
+                continue
+            if not texto.lower().startswith(("error", "warning")):
+                texto = f"WARNING: epyt: {texto}"
+            if texto not in mensajes:
+                mensajes.append(texto)
+
+    def _hay_error() -> bool:
+        return any(m.lower().startswith("error") for m in mensajes)
+
+    def _recoger_informe(texto: str) -> None:
+        """Errores del RPT que epyt imprime al abrir un archivo defectuoso.
+
+        Son los que nombran al culpable («Error 219: illegal valve connection
+        to tank node R2...») y el warning solo trae el genérico «Error 200».
+        Se añade también la línea del INP que EPANET cita debajo.
+        """
+        lineas = [ln.strip() for ln in texto.splitlines()]
+        for i, ln in enumerate(lineas):
+            if not ln.lower().startswith(("error", "warning")):
+                continue
+            if ln.endswith(":") and i + 1 < len(lineas) and lineas[i + 1]:
+                ln = f"{ln} {' '.join(lineas[i + 1].split())}"
+            if ln not in mensajes:
+                mensajes.append(ln)
+
+    d = None
     try:
-        d = _epanet(ruta_inp, display_msg=False, display_warnings=False)
-    except TypeError:      # versiones antiguas de epyt sin esos argumentos
-        d = _epanet(ruta_inp)
-    try:
-        res = d.getComputedHydraulicTimeSeries()
+        with _warnings_de_epyt() as capturados, _consola_de_este_hilo() as consola:
+            # loadfile=True: epyt abre el archivo sin leer de antemano todas
+            # las propiedades de la red. Esa lectura previa no hace falta aquí
+            # y revienta con una red sin ningún nudo de consumo (dos depósitos
+            # unidos por una conducción). Sin display_msg=False, epyt escribe
+            # su cabecera y su DOI en la consola de QGIS en cada cálculo.
+            try:
+                d = _epanet(
+                    ruta_inp, display_msg=False, display_warnings=True, loadfile=True
+                )
+            except TypeError:  # versiones antiguas de epyt sin esos argumentos
+                d = _epanet(ruta_inp)
+            except SystemExit as exc:
+                # epyt llama a sys.exit() si no encuentra el archivo; eso no es
+                # una Exception y, sin atraparlo aquí, cerraría QGIS entero
+                raise RuntimeError(
+                    f"epyt no pudo abrir el archivo de la red (código {exc.code})"
+                ) from None
+        _recoger_informe("".join(consola.texto))
+        _recoger(capturados)
+        if _hay_error():
+            return mensajes
+
+        # solo lo que se usa: pedirlo todo obliga a epyt a armar StateStr, que
+        # revienta con estados que no conoce (una FCV que no da el caudal)
+        with _warnings_de_epyt() as capturados:
+            res = d.getComputedHydraulicTimeSeries(
+                "Pressure", "Head", "Demand", "Flow", "Velocity"
+            )
+        _recoger(capturados)
+        if _hay_error():
+            return mensajes
+
         ids_nodos = list(d.getNodeNameID())
         ids_tramos = list(d.getLinkNameID())
         presion = res.Pressure[0]
@@ -356,13 +492,14 @@ def _correr_epyt(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
             t.caudal_m3s = float(caudal[i]) / 1000.0
             t.velocidad = float(velocidad[i])
     finally:
-        try:
-            d.unload()
-        except Exception:  # noqa: BLE001
-            pass
+        if d is not None:
+            try:
+                d.unload()
+            except Exception:  # noqa: BLE001
+                pass
 
     _recalcular_hf(red)
-    return []
+    return mensajes
 
 
 def _correr_owa(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:

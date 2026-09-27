@@ -157,6 +157,31 @@ CAMPOS_CALLES: List[Tuple[str, str, int, int]] = [
     ("lote", "str", 24, 0),
 ]
 
+#: Las líneas de siembra y las plantas del marco de plantación. Van en dos
+#: capas y no en una porque se usan para cosas distintas: la línea se replantea
+#: y alinea los laterales, y la planta se cuenta.
+CAPA_LINEAS_SIEMBRA = "riego_lineas_siembra"
+CAPA_PLANTAS = "riego_plantas"
+
+CAMPOS_LINEAS_SIEMBRA: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("sector", "str", 48, 0),
+    ("cultivo", "str", 48, 0),
+    ("marco", "str", 16, 0),          # rectangular | tresbolillo
+    ("indice", "int", 8, 0),          # número de línea desde el borde
+    ("largo_m", "double", 12, 3),
+    ("sep_m", "double", 8, 3),        # separación entre plantas
+    ("plantas", "int", 8, 0),
+]
+
+CAMPOS_PLANTAS: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("sector", "str", 48, 0),
+    ("cultivo", "str", 48, 0),
+    ("linea", "str", 24, 0),
+    ("orden", "int", 8, 0),
+]
+
 CAMPOS_SECTORES: List[Tuple[str, str, int, int]] = [
     ("id", "str", 24, 0),
     ("nombre", "str", 64, 0),
@@ -185,6 +210,8 @@ _POR_NOMBRE = {
     CAPA_TRAMOS: CAMPOS_TRAMOS,
     CAPA_SECTORES: CAMPOS_SECTORES,
     CAPA_CALLES: CAMPOS_CALLES,
+    CAPA_LINEAS_SIEMBRA: CAMPOS_LINEAS_SIEMBRA,
+    CAPA_PLANTAS: CAMPOS_PLANTAS,
 }
 
 
@@ -265,8 +292,27 @@ def asegurar_capa_calles(
     return _asegurar_capa(ruta_gpkg, crs_epsg, CAPA_CALLES, CAMPOS_CALLES)
 
 
+def asegurar_capas_de_siembra(
+    ruta_gpkg: str, crs_epsg: int
+) -> Tuple[Optional[QgsVectorLayer], Optional[QgsVectorLayer], List[str]]:
+    """Las dos capas del marco de plantación: líneas y plantas.
+
+    Van en el mismo GeoPackage que el resto y se crean la primera vez que hacen
+    falta, como la de sectores y la de calles: un proyecto hecho con una versión
+    anterior no las tiene, y obligar a rehacer las capas por añadir dos sería
+    desproporcionado.
+    """
+    lineas, m1 = _asegurar_capa(
+        ruta_gpkg, crs_epsg, CAPA_LINEAS_SIEMBRA, CAMPOS_LINEAS_SIEMBRA, "LineString"
+    )
+    plantas, m2 = _asegurar_capa(
+        ruta_gpkg, crs_epsg, CAPA_PLANTAS, CAMPOS_PLANTAS, "Point"
+    )
+    return lineas, plantas, m1 + m2
+
+
 def _asegurar_capa(
-    ruta_gpkg: str, crs_epsg: int, nombre: str, defs
+    ruta_gpkg: str, crs_epsg: int, nombre: str, defs, geom: str = "Polygon"
 ) -> Tuple[Optional[QgsVectorLayer], List[str]]:
     mensajes: List[str] = []
     capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
@@ -282,7 +328,7 @@ def _asegurar_capa(
     err = QgsVectorFileWriter.create(
         ruta_gpkg,
         _fields(defs),
-        wkb("Polygon"),
+        wkb(geom),
         QgsCoordinateReferenceSystem(f"EPSG:{crs_epsg}"),
         QgsCoordinateTransformContext(),
         opciones,

@@ -32,6 +32,7 @@ from ..core.dimensionado import (
 from ..core.hidraulica import presion_admisible_20pct
 from ..core.red import ParametrosProyecto, TipoNodo, TipoTramo
 from ..gis.constructor import BuscadorNodos
+from ..gis.deshacer import escritura
 
 
 @dataclass
@@ -148,10 +149,10 @@ class _Escritor:
     def confirmar(self) -> Tuple[int, int]:
         n = t = 0
         if self.nodos:
-            ok, _ = self.capa_nodos.dataProvider().addFeatures(self.nodos)
+            ok, _ = escritura(self.capa_nodos).addFeatures(self.nodos)
             n = len(self.nodos) if ok else 0
         if self.tramos:
-            ok, _ = self.capa_tramos.dataProvider().addFeatures(self.tramos)
+            ok, _ = escritura(self.capa_tramos).addFeatures(self.tramos)
             t = len(self.tramos) if ok else 0
         self.capa_nodos.updateExtents()
         self.capa_tramos.updateExtents()
@@ -738,7 +739,7 @@ def asignar_diametro_por_velocidad(
             idx["costo_m"]: tub.costo,
         }
     if cambios:
-        capa_tramos.dataProvider().changeAttributeValues(cambios)
+        escritura(capa_tramos).changeAttributeValues(cambios)
         capa_tramos.triggerRepaint()
     return tub
 
@@ -756,6 +757,8 @@ class ConfigTuberia:
     tuberia: Optional[Tuberia] = None      # None -> se asigna al predimensionar
     subunidad: str = ""
     prefijo_tramo: str = "C"
+    #: Metros por vértice al dibujar. 0 = a pulso, la medida la pone el ratón.
+    longitud_fija: float = 0.0
 
 
 @dataclass

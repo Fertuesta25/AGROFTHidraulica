@@ -68,6 +68,38 @@ class ResultadoLateral:
     mensajes: List[str] = field(default_factory=list)
 
 
+def aviso_metodo_perdida(
+    q_m3s: float, tuberia: Tuberia, metodo: str = "HW"
+) -> str:
+    """Aviso si Hazen-Williams se queda fuera de rango en esta tubería.
+
+    Devuelve cadena vacía cuando no hay nada que decir: con Darcy-Weisbach, o
+    cuando el desvío entre las dos fórmulas es pequeño.
+
+    Importa el SIGNO. En un lateral, Hazen-Williams no se queda corta por poco:
+    se queda corta, y una pérdida subestimada es una presión de entrada
+    subestimada, o sea un diseño que en campo no llega.
+    """
+    if (metodo or "HW").upper() != "HW" or tuberia is None or q_m3s <= 0:
+        return ""
+    desvio = hyd.desvio_hazen_williams(q_m3s, tuberia.di_m, tuberia.c_hw, tuberia.rug_mm)
+    if abs(desvio) <= hyd.DESVIO_MAX_HW:
+        return ""
+    motivos = hyd.motivos_fuera_de_rango_hw(q_m3s, tuberia.di_m)
+    porque = f" ({'; '.join(motivos)})" if motivos else ""
+    lado = "MENOS" if desvio < 0 else "más"
+    return (
+        f"Hazen-Williams se queda fuera de su rango en esta tubería{porque}: da un "
+        f"{abs(desvio) * 100:.0f}% {lado} de pérdida que Darcy-Weisbach. "
+        + (
+            "Subestimar la pérdida en un lateral es subestimar la presión de "
+            "entrada. Cambie el método a Darcy-Weisbach en el panel."
+            if desvio < 0
+            else "Cambie el método a Darcy-Weisbach en el panel."
+        )
+    )
+
+
 def verificar_lateral(
     emisor: Emisor,
     n_emisores: int,
@@ -89,8 +121,20 @@ def verificar_lateral(
     hf_lineal = hyd.hf(
         q_total, longitud, tuberia.di_m, p.metodo_perdida, tuberia.c_hw, tuberia.rug_mm
     )
-    # conexión de los emisores: longitud equivalente por emisor
-    hf_conex = hyd.hf_conexion_emisor(q_total, tuberia.di_m, conexion) * n_emisores
+    # conexión de los emisores: longitud equivalente por emisor, con el MISMO
+    # método de pérdida que el tramo recto. Mezclar los dos no se sostiene, y a
+    # las separaciones de una cinta esta parte pesa tanto como la otra.
+    hf_conex = (
+        hyd.hf_conexion_emisor(
+            q_total,
+            tuberia.di_m,
+            conexion,
+            p.metodo_perdida,
+            tuberia.c_hw,
+            tuberia.rug_mm,
+        )
+        * n_emisores
+    )
     f = hyd.factor_christiansen(n_emisores, m, primera_a_mitad=True)
     hf_total = (hf_lineal + hf_conex) * f
 
@@ -129,6 +173,9 @@ def verificar_lateral(
             f"Presión mínima {presion_min:.1f} m por debajo del mínimo del emisor "
             f"({emisor.p_min_mca:.1f} m)."
         )
+    aviso = aviso_metodo_perdida(q_total, tuberia, p.metodo_perdida)
+    if aviso:
+        mensajes.append(aviso)
 
     return ResultadoLateral(
         tuberia=tuberia,

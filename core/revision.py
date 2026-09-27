@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import hidraulica as hyd
 from .red import VALVULAS_RESUELTAS, Red, TipoNodo, TipoTramo, TipoValvula, TIPOS_FUENTE
 
 ERROR = "error"
@@ -72,6 +73,8 @@ def revisar(
     problemas.extend(_estructura(red))
     problemas.extend(valvulas(red))
     problemas.extend(gradientes(red, limites_gradiente))
+    problemas.extend(metodo_de_perdida(red))
+    problemas.extend(presion_nominal(red))
     if posiciones:
         problemas.extend(_geometria(red, posiciones, tolerancia))
     if longitudes:
@@ -486,6 +489,123 @@ def gradientes(red: Red, limites: Optional[Dict[str, float]] = None) -> List[Pro
     ]
 
 
+def metodo_de_perdida(red: Red) -> List[Problema]:
+    """Tuberías donde Hazen-Williams se ha quedado fuera de su rango.
+
+    Solo se puede comprobar después de calcular: hace falta el caudal para saber
+    en qué régimen va cada tubería.
+
+    Hazen-Williams se ajustó con agua en tuberías de abastecimiento, turbulentas
+    y de diámetro grande. En un lateral de riego el Reynolds baja tanto que la
+    fórmula se separa de Darcy-Weisbach, y lo hace POR DEBAJO: da menos pérdida
+    de la real. Ese es el lado peligroso, porque una pérdida subestimada es una
+    presión de entrada subestimada, y eso en campo se ve como emisores que no
+    llegan al final del lateral.
+
+    Se avisa por el DESVÍO y no por el diámetro: una tubería de 32 mm a buena
+    velocidad está dentro del 10 % y no merece ruido; la misma tubería con el
+    caudal de un lateral, no.
+    """
+    if (getattr(red.parametros, "metodo_perdida", "HW") or "HW").upper() != "HW":
+        return []
+    culpables: List[Tuple[str, float]] = []
+    for t in red.tramos.values():
+        if not t.es_tuberia or t.tuberia is None or not t.caudal_m3s:
+            continue
+        desvio = hyd.desvio_hazen_williams(
+            abs(t.caudal_m3s), t.tuberia.di_m, t.tuberia.c_hw, t.tuberia.rug_mm
+        )
+        if abs(desvio) > hyd.DESVIO_MAX_HW:
+            culpables.append((t.id, desvio))
+    if not culpables:
+        return []
+
+    culpables.sort(key=lambda c: -abs(c[1]))
+    ids = [c[0] for c in culpables]
+    peor_id, peor = culpables[0]
+    tub = red.tramos[peor_id].tuberia
+    motivos = hyd.motivos_fuera_de_rango_hw(
+        abs(red.tramos[peor_id].caudal_m3s or 0.0), tub.di_m
+    )
+    lado = "menos" if peor < 0 else "más"
+    detalle = (
+        f"El peor es {peor_id}, de {tub.di_mm:g} mm interiores: Hazen-Williams da "
+        f"un {abs(peor) * 100:.0f}% {lado} de pérdida que Darcy-Weisbach"
+    )
+    if motivos:
+        detalle += f" ({'; '.join(motivos)})"
+    detalle += ". "
+    if peor < 0:
+        detalle += (
+            "Queda del lado INSEGURO: con la pérdida subestimada, la presión que "
+            "necesita la red también lo está. "
+        )
+    detalle += (
+        "Hazen-Williams se ajustó para tuberías de abastecimiento; en los "
+        "laterales de riego el régimen ya no es el suyo. Cambie el método a "
+        f"Darcy-Weisbach en el panel y vuelva a calcular. Afectadas: {_muestra(ids)}."
+    )
+    return [
+        Problema(
+            AVISO,
+            "metodo_fuera_de_rango",
+            f"{len(culpables)} tubería(s) fuera del rango de Hazen-Williams",
+            detalle,
+            tramos=ids,
+        )
+    ]
+
+
+def presion_nominal(red: Red) -> List[Problema]:
+    """Tuberías que la red somete a más presión de la que dice su clase.
+
+    La de trabajo solo se conoce después de calcular; la de la red parada con
+    la bomba en cierre sale de la topología y las cotas, así que se comprueba
+    siempre. Ver `presiones`.
+    """
+    from . import presiones as pres
+
+    try:
+        filas = pres.verificar_pn(red)
+    except Exception:  # noqa: BLE001  una revisión no puede tumbar la otra
+        return []
+    salida: List[Problema] = []
+    trabajo = [f for f in filas if f.excede_trabajo]
+    if trabajo:
+        peor = max(trabajo, key=lambda f: f.p_trabajo - f.pn_mca)
+        salida.append(
+            Problema(
+                AVISO,
+                "pn_trabajo",
+                f"{len(trabajo)} tubería(s) por encima de su presión nominal en marcha",
+                f"La peor es {peor.tramo} ({peor.etiqueta}): {peor.p_trabajo:.1f} m "
+                f"frente a {peor.pn_mca:.1f} m de su clase. Suba de clase o baje la "
+                f"presión con una reductora. Afectadas: "
+                f"{_muestra([f.tramo for f in trabajo])}.",
+                tramos=[f.tramo for f in trabajo],
+            )
+        )
+    parada = [f for f in filas if f.excede_estatica and not f.excede_trabajo]
+    if parada:
+        peor = max(parada, key=lambda f: f.p_estatica - f.pn_mca)
+        salida.append(
+            Problema(
+                AVISO,
+                "pn_parada",
+                f"{len(parada)} tubería(s) por encima de su presión nominal con la "
+                "red parada",
+                f"Con las válvulas de sector cerradas y la bomba en cierre no hay "
+                f"pérdidas que descuenten nada. La peor es {peor.tramo} "
+                f"({peor.etiqueta}): {peor.p_estatica:.1f} m frente a "
+                f"{peor.pn_mca:.1f} m. Suba de clase, ponga una reductora o una "
+                f"válvula de alivio, o arranque y pare la bomba con los sectores "
+                f"abiertos. Afectadas: {_muestra([f.tramo for f in parada])}.",
+                tramos=[f.tramo for f in parada],
+            )
+        )
+    return salida
+
+
 def valvulas(red: Red) -> List[Problema]:
     """Lo que el solver interno no sabe de las válvulas, dicho con números.
 
@@ -538,8 +658,8 @@ def valvulas(red: Red) -> List[Problema]:
             Problema(
                 ERROR,
                 "fcv_recorta",
-                f"{len(forzadas)} limitadora(s) de caudal por debajo del caudal que "
-                "les llega",
+                f"{len(forzadas)} válvula(s) de control de caudal (FCV) por debajo "
+                "del caudal que les llega",
                 f"Por {peor[0]} pasan {peor[1]:.2f} L/s y su consigna son "
                 f"{peor[2]:.2f} L/s. EPANET la haría actuar y, con demanda fija, "
                 "recortar el caudal deja aguas abajo una demanda que no se puede "
@@ -567,7 +687,8 @@ def valvulas(red: Red) -> List[Problema]:
             Problema(
                 AVISO,
                 "psv_actuaria",
-                f"{len(sostenedoras)} sostenedora(s) que sí actuarían",
+                f"{len(sostenedoras)} válvula(s) de mantenimiento de presión (PSV) "
+                "que sí actuarían",
                 f"En {peor[0]} la presión aguas arriba sale {peor[1]:.2f} m y su "
                 f"consigna son {peor[2]:.2f} m, así que estrangularía para "
                 "sostenerla. Este solver la ha calculado abierta: el resultado de "

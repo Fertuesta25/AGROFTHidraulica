@@ -26,6 +26,7 @@ from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
 
 from ..core import sectorizar as nucleo
 from . import sectores as sectores_mod
+from .deshacer import escritura
 
 #: Por debajo de esto, lo que deja el recorte no es un sector sino ruido de
 #: coma flotante en un vértice compartido.
@@ -294,7 +295,7 @@ def sectorizar(
         res.mensajes.append("El reparto no dejó ningún sector con superficie.")
         return res
 
-    ok, _ = capa.dataProvider().addFeatures(nuevos)
+    ok, _ = escritura(capa).addFeatures(nuevos)
     if not ok:
         res.mensajes.append("No se pudieron escribir los sectores en la capa.")
         return res
@@ -303,7 +304,7 @@ def sectorizar(
 
     if borrar_original:
         try:
-            capa.dataProvider().deleteFeatures([feature.id()])
+            escritura(capa).deleteFeatures([feature.id()])
         except (AttributeError, RuntimeError):
             res.mensajes.append(
                 "Los sectores se crearon, pero el lote original no se pudo borrar: "
@@ -351,7 +352,7 @@ def escribir_calles(capa_calles, calles: List[Calle], lote: str = "") -> Tuple[i
             if capa_calles.fields().indexOf(clave) >= 0:
                 f[clave] = valor
         nuevos.append(f)
-    ok, _ = capa_calles.dataProvider().addFeatures(nuevos)
+    ok, _ = escritura(capa_calles).addFeatures(nuevos)
     if not ok:
         return 0, ["No se pudieron escribir las calles en su capa."]
     capa_calles.updateExtents()

@@ -100,6 +100,27 @@ SIMBOLOS = {
             stroke="{TINTA}"/>
       <path d="M50 20V4M36 44H64" stroke="{TINTA}"/>
     """,
+    # --- punta de flecha del sentido del flujo -------------------------------
+    #
+    # Dardo con la cola ENTRANTE: la punta, las dos barbas y un vértice de
+    # vuelta hacia el centro. Esa muesca es lo que hace que se lea como un
+    # sentido y no como un triángulo cualquiera, y además le da a la figura un
+    # eje claro cuando gira con la tubería.
+    #
+    # APUNTA HACIA LA DERECHA, y esto no es un detalle de gusto. Una «línea de
+    # marcadores» le pasa al símbolo el ángulo del tramo medido DESDE EL ESTE,
+    # no desde el norte: por eso la propia punta de flecha de fábrica de QGIS
+    # —la forma ArrowHead— está definida apuntando a +x. Dibujada hacia arriba,
+    # la flecha sale girada un cuarto de vuelta respecto de la tubería, que es
+    # exactamente lo que se vio en el mapa en la 0.17.1.
+    #
+    # Simétrico respecto de y=50 y con la misma holgura a izquierda y derecha,
+    # porque QGIS ancla el símbolo en el centro del lienzo: descentrado, la
+    # flecha no caería en el medio del tramo.
+    "flecha": f"""
+      <path d="M84 50 16 90 40 50 16 10z" fill="{AGUA}" stroke="{TINTA}"
+            stroke-linejoin="miter"/>
+    """,
 }
 
 

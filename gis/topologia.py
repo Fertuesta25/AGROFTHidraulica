@@ -33,6 +33,7 @@ from qgis.core import (
 
 from ..core import geometria as geo
 from ..core.red import Red, TipoNodo, TipoTramo, TIPOS_FUENTE
+from .deshacer import escritura
 
 # Campos que son resultado del cálculo: al copiar un elemento no se copian,
 # porque pertenecen a una simulación que ya no describe a la red nueva.
@@ -293,7 +294,7 @@ def invertir_tramos(
 
     if not atributos:
         return res.fallo("Ninguno de los tramos indicados está en la capa.")
-    prov = capa_tramos.dataProvider()
+    prov = escritura(capa_tramos)
     if not prov.changeAttributeValues(atributos):
         return res.fallo("El proveedor de la capa rechazó el cambio de extremos.")
     if geometrias:
@@ -516,7 +517,7 @@ def partir_tramo(
         nuevo_nodo["etiqueta"] = f"Derivación en {id_tramo}"
     if capa_nodos.fields().indexOf("subunidad") >= 0:
         nuevo_nodo["subunidad"] = _valor(f, "subunidad", "")
-    ok, agregados = capa_nodos.dataProvider().addFeatures([nuevo_nodo])
+    ok, agregados = escritura(capa_nodos).addFeatures([nuevo_nodo])
     if not (ok and agregados):
         return res.fallo("No se pudo crear el nodo de la derivación.")
     res.nodos_creados = 1
@@ -529,7 +530,7 @@ def partir_tramo(
     copia["nodo_fin"] = _valor(f, "nodo_fin", "")
     if capa_tramos.fields().indexOf("longitud") >= 0:
         copia["longitud"] = round(geo.longitud(segunda), 3)
-    ok, agregados = capa_tramos.dataProvider().addFeatures([copia])
+    ok, agregados = escritura(capa_tramos).addFeatures([copia])
     if not (ok and agregados):
         return res.fallo("No se pudo crear la segunda mitad del tramo.")
     res.tramos_creados = 1
@@ -539,7 +540,7 @@ def partir_tramo(
     cambios = {campos.indexOf("nodo_fin"): nid}
     if campos.indexOf("longitud") >= 0:
         cambios[campos.indexOf("longitud")] = round(geo.longitud(primera), 3)
-    prov = capa_tramos.dataProvider()
+    prov = escritura(capa_tramos)
     prov.changeGeometryValues({f.id(): _linea(primera)})
     prov.changeAttributeValues({f.id(): cambios})
     res.tramos_modificados = 1
@@ -689,12 +690,12 @@ def unir_en_nodo(
     }
     if campos.indexOf("longitud") >= 0:
         cambios[campos.indexOf("longitud")] = round(geo.longitud(fundida), 3)
-    prov_t = capa_tramos.dataProvider()
+    prov_t = escritura(capa_tramos)
     prov_t.changeGeometryValues({fa.id(): _linea(fundida)})
     prov_t.changeAttributeValues({fa.id(): cambios})
     prov_t.deleteFeatures([fb.id()])
     if id_nodo in nodos:
-        capa_nodos.dataProvider().deleteFeatures([nodos[id_nodo].id()])
+        escritura(capa_nodos).deleteFeatures([nodos[id_nodo].id()])
         res.nodos_borrados = 1
     capa_tramos.updateExtents()
     capa_tramos.triggerRepaint()
@@ -912,7 +913,7 @@ def _una_copia(
         copia.setGeometry(_punto_geom((p[0] + dx, p[1] + dy)))
         equivalencia[nid] = str(copia["id"])
         nuevos_nodos.append(copia)
-    ok, _ = capa_nodos.dataProvider().addFeatures(nuevos_nodos) if nuevos_nodos else (True, [])
+    ok, _ = escritura(capa_nodos).addFeatures(nuevos_nodos) if nuevos_nodos else (True, [])
     if not ok:
         return res.fallo("El proveedor rechazó los nodos de la copia.")
     res.nodos_creados += len(nuevos_nodos)
@@ -946,7 +947,7 @@ def _una_copia(
         actual = siguiente
     if not nuevos_tramos:
         return res.fallo("La copia no conservó ningún tramo dentro del sector.")
-    ok, _ = capa_tramos.dataProvider().addFeatures(nuevos_tramos)
+    ok, _ = escritura(capa_tramos).addFeatures(nuevos_tramos)
     if not ok:
         return res.fallo("El proveedor rechazó los tramos de la copia.")
     res.tramos_creados += len(nuevos_tramos)

@@ -83,6 +83,14 @@ ACCIONES: List[Accion] = [
         herramienta=True,
     ),
     Accion(
+        "siembra",
+        "Líneas y plantas del cultivo",
+        "siembra",
+        "Traza el marco de plantación dentro de un sector, alineado con la "
+        "línea de referencia que se dibuje.",
+        herramienta=True,
+    ),
+    Accion(
         "lateral",
         "Dibujar lateral",
         "lateral",
@@ -305,6 +313,14 @@ ACCIONES: List[Accion] = [
         grupo="analisis",
     ),
     Accion(
+        "etiquetas",
+        "Etiquetas y sentido del flujo…",
+        "etiquetas",
+        "Escribe caudal, velocidad o presión sobre los elementos del grupo "
+        "«Resultados», y añade la flecha del sentido del flujo.",
+        grupo="analisis",
+    ),
+    Accion(
         "quitar_resultados",
         "Cerrar las capas de resultados",
         "resultados_off",
@@ -316,6 +332,30 @@ ACCIONES: List[Accion] = [
         "Calcular ADT",
         "adt",
         "Altura dinámica total desglosada y punto de funcionamiento de la bomba.",
+        grupo="analisis",
+    ),
+    Accion(
+        "presiones",
+        "Presión nominal y golpe de ariete…",
+        "ariete",
+        "Compara cada tubería con su clase, en marcha y con la bomba en cierre, "
+        "y estima el golpe de ariete por parada de bomba y cierre de válvula.",
+        grupo="analisis",
+    ),
+    Accion(
+        "metrado",
+        "Metrado de materiales…",
+        "metrado",
+        "Tuberías por clase y diámetro, emisores, válvulas y accesorios, por "
+        "sector y con costo. Se guarda en Excel o CSV.",
+        grupo="analisis",
+    ),
+    Accion(
+        "memoria",
+        "Memoria de cálculo…",
+        "memoria",
+        "Criterios, agronomía, resultados, turnos, ADT, presiones, golpe de ariete "
+        "y metrado en un documento PDF u ODT (se abre en Word).",
         grupo="analisis",
     ),
     Accion(

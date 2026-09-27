@@ -21,6 +21,7 @@ from qgis.core import (
 )
 
 from ..core import geometria as geo
+from .deshacer import escritura
 
 
 def transformacion(crs_origen, crs_destino):
@@ -261,7 +262,7 @@ def crear_sector(
     for clave, valor in valores.items():
         if capa.fields().indexOf(clave) >= 0:
             f[clave] = valor
-    ok, _ = capa.dataProvider().addFeatures([f])
+    ok, _ = escritura(capa).addFeatures([f])
     if not ok:
         return None, ["No se pudo escribir el sector en la capa."]
     capa.updateExtents()
@@ -286,6 +287,6 @@ def actualizar_areas(capa: QgsVectorLayer) -> int:
             continue
         cambios[f.id()] = {idx: round(g.area() / 10000.0, 4)}
     if cambios:
-        capa.dataProvider().changeAttributeValues(cambios)
+        escritura(capa).changeAttributeValues(cambios)
         capa.triggerRepaint()
     return len(cambios)

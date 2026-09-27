@@ -26,7 +26,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..compat import buscar_enum
-from ..core.red import Tanque, TipoValvula
+from ..core.red import ORDEN_VALVULAS, Tanque, TipoValvula
 
 BOTON_OK = buscar_enum(QDialogButtonBox, "Ok")
 BOTON_CANCELAR = buscar_enum(QDialogButtonBox, "Cancel")
@@ -140,8 +140,8 @@ class DialogoValvula(QDialog):
         form = QFormLayout()
 
         self.cmb_tipo = QComboBox()
-        for t in TipoValvula:
-            self.cmb_tipo.addItem(f"{t.value} — {t.etiqueta}", t)
+        for t in ORDEN_VALVULAS:
+            self.cmb_tipo.addItem(t.etiqueta, t)
         if tipo is not None:
             i = self.cmb_tipo.findData(tipo)
             if i >= 0:

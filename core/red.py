@@ -66,16 +66,22 @@ class TipoValvula(str, Enum):
     PCV = "PCV"    # de posición: la consigna es el % de apertura (EPANET 2.3+)
 
     @property
-    def etiqueta(self) -> str:
+    def nombre(self) -> str:
+        """Nombre en castellano, el mismo que usa la traducción de epanet-js."""
         return {
-            TipoValvula.PRV: "reductora de presión (PRV)",
-            TipoValvula.PSV: "sostenedora de presión (PSV)",
-            TipoValvula.PBV: "rotura de carga (PBV)",
-            TipoValvula.FCV: "limitadora de caudal (FCV)",
-            TipoValvula.TCV: "estranguladora (TCV)",
-            TipoValvula.GPV: "de propósito general (GPV)",
-            TipoValvula.PCV: "de posición (PCV)",
+            TipoValvula.PRV: "Válvula Reductora de Presión",
+            TipoValvula.PSV: "Válvula de Mantenimiento de Presión",
+            TipoValvula.FCV: "Válvula de Control de Caudal",
+            TipoValvula.PBV: "Válvula Rompedora de Presión",
+            TipoValvula.TCV: "Válvula de Regulación por Estrangulamiento",
+            TipoValvula.GPV: "Válvula de Propósito General",
+            TipoValvula.PCV: "Válvula de Control Posicional",
         }[self]
+
+    @property
+    def etiqueta(self) -> str:
+        """«PRV (Válvula Reductora de Presión)»: la sigla de EPANET y su nombre."""
+        return f"{self.value} ({self.nombre})"
 
     @property
     def unidad_consigna(self) -> str:
@@ -89,6 +95,17 @@ class TipoValvula(str, Enum):
             TipoValvula.PCV: "% de apertura",
         }[self]
 
+
+#: El orden en que EPANET (y epanet-js) presenta las válvulas en sus listas.
+ORDEN_VALVULAS = (
+    TipoValvula.PRV,
+    TipoValvula.PSV,
+    TipoValvula.FCV,
+    TipoValvula.PBV,
+    TipoValvula.TCV,
+    TipoValvula.GPV,
+    TipoValvula.PCV,
+)
 
 #: Las que el solver interno sabe resolver de verdad sobre un árbol. Las demás
 #: se exportan al INP igual, pero aquí se calculan como si estuvieran abiertas y

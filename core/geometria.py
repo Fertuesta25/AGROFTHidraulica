@@ -49,6 +49,86 @@ def azimut(a: Punto, b: Punto) -> float:
     return math.atan2(b[1] - a[1], b[0] - a[0])
 
 
+# ---------------------------------------------------------------------------
+# Azimutes: lo que se lee en campo
+# ---------------------------------------------------------------------------
+#
+# El ángulo interno se mide desde el eje X como en trigonometría, pero quien
+# trabaja en campo lee azimutes: la calle de palmas «va a 37°» y no «a 53° desde
+# el este». Estas cuatro funciones vivían en `core.sectorizar`, que fue donde
+# hicieron falta primero; están aquí porque el dibujo con longitud fija necesita
+# las mismas cuentas y duplicar la conversión en dos módulos es la forma más
+# segura de que un día dejen de coincidir.
+
+#: Salto del ajuste angular, en grados. Quince cubre los ángulos redondos
+#: —0, 15, 30, 45, 90— sin obligar a apuntar al grado.
+PASO_AZIMUT = 15.0
+
+
+def azimut_norte(a: Punto, b: Punto) -> float:
+    """Azimut de la línea en grados, desde el norte y en sentido horario."""
+    grados = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+    return (90.0 - grados) % 360.0
+
+
+def angulo_desde_azimut(az: float) -> float:
+    """La vuelta: de azimut en grados al ángulo interno en radianes.
+
+    Normalizado al intervalo (-pi, pi], que es el que devuelve `atan2` y por
+    tanto `azimut`. Sin normalizar, un azimut de 272° daba -3.17 rad y `azimut`
+    sobre el mismo trazo daba 3.11: la misma dirección con dos números
+    distintos. El seno y el coseno no lo notan, pero cualquier comparación de
+    ángulos sí, y esas aparecen cuando menos se espera.
+    """
+    ang = math.radians(90.0 - az) % (2 * math.pi)
+    return ang - 2 * math.pi if ang > math.pi else ang
+
+
+def ajustar_azimut(az: float, paso: float = PASO_AZIMUT) -> float:
+    """El múltiplo de `paso` más cercano. Con paso 0 no se toca nada."""
+    if paso <= 0:
+        return az % 360.0
+    return (round(az / paso) * paso) % 360.0
+
+
+def punto_con_azimut(origen: Punto, az: float, distancia_m: float) -> Punto:
+    """El punto a esa distancia y ese azimut."""
+    ang = angulo_desde_azimut(az)
+    return (
+        origen[0] + distancia_m * math.cos(ang),
+        origen[1] + distancia_m * math.sin(ang),
+    )
+
+
+def punto_restringido(
+    origen: Punto,
+    destino: Punto,
+    longitud_fija: float = 0.0,
+    paso_azimut: float = 0.0,
+) -> Punto:
+    """El vértice que toca dibujar cuando hay restricciones de trazado.
+
+    `destino` es donde está el cursor y manda la DIRECCIÓN. Con
+    `longitud_fija > 0` el vértice sale a esa distancia exacta del origen, que
+    es lo que se necesita para replantear: la dirección se apunta con el ratón y
+    la medida la pone el número. Con `paso_azimut > 0` la dirección se ajusta al
+    múltiplo más cercano.
+
+    Sin restricciones, o con el cursor encima del origen —donde no hay dirección
+    que leer—, se devuelve el destino tal cual. Devolver el origen en ese caso
+    dejaría un tramo de longitud cero, que es justo lo que el dibujo no debe
+    crear.
+    """
+    largo_libre = distancia(origen, destino)
+    if largo_libre <= 0:
+        return tuple(destino)
+    largo = longitud_fija if longitud_fija > 0 else largo_libre
+    az = azimut_norte(origen, destino)
+    if paso_azimut > 0:
+        az = ajustar_azimut(az, paso_azimut)
+    return punto_con_azimut(origen, az, largo)
+
+
 def direccion_en(polilinea: Sequence[Punto], s: float) -> float:
     """Dirección de la polilínea a la distancia `s`."""
     if len(polilinea) < 2:

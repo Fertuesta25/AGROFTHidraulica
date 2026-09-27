@@ -23,6 +23,7 @@ from qgis.core import (
 
 from ..core import turnos as nucleo
 from . import sectores as sectores_mod
+from .deshacer import escritura
 
 CAMPO_TURNO = "turno"
 
@@ -216,7 +217,7 @@ def escribir_turnos(
     if not cambios:
         return 0, ["Los turnos de la capa ya eran estos: no se cambió nada."]
 
-    proveedor = capa_sectores.dataProvider()
+    proveedor = escritura(capa_sectores)
     if not proveedor.changeAttributeValues(cambios):
         return 0, ["El proveedor de la capa de sectores rechazó los cambios."]
     capa_sectores.updateExtents()

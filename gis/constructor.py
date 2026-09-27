@@ -25,6 +25,7 @@ from ..core.red import (
     TipoTramo,
     TipoValvula,
 )
+from .deshacer import escritura
 
 TOL_SNAP = 0.05  # m
 
@@ -328,7 +329,7 @@ class BuscadorNodos:
         for k, v in atributos.items():
             if self.capa.fields().indexOf(k) >= 0:
                 nuevo[k] = v
-        ok, agregados = self.capa.dataProvider().addFeatures([nuevo])
+        ok, agregados = escritura(self.capa).addFeatures([nuevo])
         if not (ok and agregados):
             return None
         f_nuevo = agregados[0]
@@ -372,7 +373,7 @@ def asignar_ids_faltantes(
                 usados.add(cand)
                 break
         cambios[fid] = {idx: cand}
-    capa.dataProvider().changeAttributeValues(cambios)
+    escritura(capa).changeAttributeValues(cambios)
     capa.triggerRepaint()
     return len(cambios)
 
@@ -435,7 +436,7 @@ def reconstruir_topologia(
 
     stats["nodos_creados"] = buscador.creados
     if cambios:
-        capa_tramos.dataProvider().changeAttributeValues(cambios)
+        escritura(capa_tramos).changeAttributeValues(cambios)
         capa_tramos.triggerRepaint()
     capa_nodos.triggerRepaint()
     return stats

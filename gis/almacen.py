@@ -17,6 +17,7 @@ from typing import List, Optional, Tuple
 
 from ..core.bomba import CatalogoBombas, CurvaBomba
 from ..core import bombas_pedrollo
+from ..core import etiquetas as etiquetas_mod
 
 
 #: Los catálogos que vienen con el plugin. Se leen del código en cada arranque
@@ -39,6 +40,7 @@ def con_las_de_fabrica(catalogo: CatalogoBombas) -> CatalogoBombas:
 
 CARPETA = "agroft_hidraulica"
 ARCHIVO_BOMBAS = "bombas.json"
+ARCHIVO_ETIQUETAS = "etiquetas.json"
 
 
 def _base_qgis() -> Optional[str]:
@@ -71,6 +73,48 @@ def carpeta_datos() -> Optional[str]:
 def ruta_bombas() -> Optional[str]:
     carpeta = carpeta_datos()
     return os.path.join(carpeta, ARCHIVO_BOMBAS) if carpeta else None
+
+
+def ruta_etiquetas() -> Optional[str]:
+    carpeta = carpeta_datos()
+    return os.path.join(carpeta, ARCHIVO_ETIQUETAS) if carpeta else None
+
+
+def cargar_etiquetas() -> "etiquetas_mod.Opciones":
+    """Las preferencias de etiquetado guardadas, o las de fábrica.
+
+    Van en el perfil de QGIS y no en el proyecto porque son una costumbre de
+    quien dibuja, no un dato del riego: quien revisa mirando caudal y velocidad
+    lo va a querer así en el proyecto siguiente. Si el archivo no se puede leer
+    no se avisa de nada: se vuelve a lo de fábrica y se sigue, que es lo que
+    corresponde a una preferencia de visualización.
+    """
+    ruta = ruta_etiquetas()
+    if not ruta or not os.path.exists(ruta):
+        return etiquetas_mod.Opciones()
+    try:
+        with open(ruta, encoding="utf-8") as fh:
+            return etiquetas_mod.desde_dict(json.load(fh))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return etiquetas_mod.Opciones()
+
+
+def guardar_etiquetas(opciones: "etiquetas_mod.Opciones") -> Tuple[bool, str]:
+    """Escribe las preferencias de etiquetado. Devuelve (ok, mensaje)."""
+    ruta = ruta_etiquetas()
+    if not ruta:
+        return False, (
+            "No encontré una carpeta donde guardar las preferencias de etiquetas. "
+            "Se aplican en este proyecto, pero habrá que volver a elegirlas."
+        )
+    temporal = ruta + ".tmp"
+    try:
+        with open(temporal, "w", encoding="utf-8") as fh:
+            json.dump(opciones.a_dict(), fh, ensure_ascii=False, indent=1)
+        os.replace(temporal, ruta)
+    except OSError as exc:
+        return False, f"No se pudieron guardar las preferencias de etiquetas: {exc}"
+    return True, f"Preferencias de etiquetas guardadas en {ruta}."
 
 
 def cargar_bombas() -> Tuple[CatalogoBombas, List[str]]:

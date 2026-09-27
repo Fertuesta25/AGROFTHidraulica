@@ -33,9 +33,11 @@ from ..compat import (
     TECLA_SUPRIMIR,
     buscar_enum,
     tipo_geometria,
+    vivo,
 )
 from ..core import geometria as geo
 from ..core import sectorizar as sec_mod
+from .cuadro_medida import CuadroMedida, lineas_de_medida
 
 GEOM_LINEA = tipo_geometria("Line")
 GEOM_POLIGONO = tipo_geometria("Polygon")
@@ -202,6 +204,270 @@ class MezclaEnganche:
         return None
 
 
+def con_mayusculas(evento) -> bool:
+    """True si el evento llegó con Mayús pulsada."""
+    return _con_modificador(evento, "ShiftModifier")
+
+
+def con_control(evento) -> bool:
+    """True si el evento llegó con Ctrl pulsada."""
+    return _con_modificador(evento, "ControlModifier")
+
+
+def _con_modificador(evento, nombre: str) -> bool:
+    marca = buscar_enum(Qt, nombre)
+    try:
+        return bool(evento.modifiers() & marca)
+    except (AttributeError, TypeError):
+        return False
+
+
+class MezclaLongitudFija:
+    """Restringe cada vértice a una longitud fija desde el vértice anterior.
+
+    Es el dibujo de replanteo: la dirección se apunta con el ratón, que es lo
+    que el ratón sabe hacer, y la medida la pone el número. Con 100 m fijos,
+    cinco clics dejan una matriz de 500 m exactos y el campo «longitud» sale de
+    la geometría, sin corregir nada a mano después.
+
+    Tres detalles que se decidieron pensando en el campo:
+
+    * El PRIMER vértice es libre y se engancha. Es el que ancla la conducción a
+      la fuente o al hidrante, y ahí no hay longitud que restringir todavía.
+    * **Ctrl** libera el vértice: vuelve el enganche y la longitud la pone el
+      ratón. Hace falta para cerrar el último tramo justo en el nodo que ya
+      existe, que casi nunca cae a una distancia redonda.
+    * **Mayús** ajusta la dirección a múltiplos de `paso_azimut` (15° de
+      fábrica), con o sin longitud fija. Libre por omisión, porque el trazo de
+      una zanja es el que es; ajustado cuando se busca el ángulo redondo.
+
+    Con la restricción activa el enganche se descarta a propósito: si un nodo a
+    12 píxeles pudiera ganarle a los 100 m pedidos, la longitud dejaría de ser
+    fija sin que se viera en pantalla, y eso es peor que no tenerla.
+    """
+
+    paso_azimut = geo.PASO_AZIMUT
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        #: lo que se lleva tecleado en el mapa, sin confirmar
+        self._tecleado = ""
+        #: la longitud tecleada ya confirmada. None = manda la del panel
+        self._tecleada = None
+        #: dónde estaba el cursor la última vez, SIN restringir: de ahí sale la
+        #: dirección cuando la distancia se teclea en vez de señalarse
+        self._cursor = None
+        #: el punto al que iría el vértice ahora mismo, ya restringido
+        self._punto_final = None
+        #: posición del cursor en píxeles, para colgar de ahí el cuadro
+        self._pixel = None
+        self._cuadro = None
+
+    def longitud_del_panel(self) -> float:
+        """Metros por vértice configurados en el panel. Las hijas la resuelven."""
+        return 0.0
+
+    def longitud_fija(self) -> float:
+        """La que manda ahora: la tecleada en el mapa, si la hay, o la del panel."""
+        if self._tecleada is not None:
+            return self._tecleada
+        return self.longitud_del_panel()
+
+    def _restriccion(self, evento) -> tuple:
+        """(longitud, paso de ángulo) que se aplican a este evento."""
+        largo = 0.0 if con_control(evento) else max(0.0, self.longitud_fija())
+        paso = self.paso_azimut if con_mayusculas(evento) else 0.0
+        return largo, paso
+
+    def punto_enganchado(self, evento) -> QgsPointXY:
+        p = super().punto_enganchado(evento)
+        if p is not None:
+            self._cursor = p
+        if p is None or not self.puntos:
+            self._punto_final = p
+            return p
+        largo, paso = self._restriccion(evento)
+        if largo > 0 or paso > 0:
+            p = self._restringido(p, largo, paso)
+        self._punto_final = p
+        return p
+
+    def _restringido(self, p: QgsPointXY, largo: float, paso: float) -> QgsPointXY:
+        anterior = self.puntos[-1]
+        x, y = geo.punto_restringido(
+            (anterior.x(), anterior.y()), (p.x(), p.y()), largo, paso
+        )
+        return QgsPointXY(x, y)
+
+    # -- el cuadro flotante --------------------------------------------------
+
+    def canvasMoveEvent(self, evento):
+        super().canvasMoveEvent(evento)
+        try:
+            self._pixel = evento.pos()
+        except AttributeError:
+            self._pixel = None
+        self.refrescar_cuadro()
+
+    def cuadro(self):
+        """El cuadro flotante, creándolo la primera vez que hace falta.
+
+        Se crea tarde y no en el constructor porque una herramienta puede vivir
+        sin que nadie llegue a dibujar con ella, y porque así el cuadro nace con
+        el lienzo ya montado.
+        """
+        if self._cuadro is None and vivo(self.canvas):
+            try:
+                self._cuadro = CuadroMedida(self.canvas)
+            except (RuntimeError, TypeError):  # pragma: no cover - lienzo raro
+                return None
+        return self._cuadro if vivo(self._cuadro) else None
+
+    def datos_del_cuadro(self) -> list:
+        """Las líneas que toca enseñar ahora mismo."""
+        largo = 0.0
+        azimut = None
+        if self.puntos and self._punto_final is not None:
+            anterior = (self.puntos[-1].x(), self.puntos[-1].y())
+            actual = (self._punto_final.x(), self._punto_final.y())
+            largo = geo.distancia(anterior, actual)
+            if largo > 0:
+                azimut = geo.azimut_norte(anterior, actual)
+        return lineas_de_medida(
+            tecleado=self._tecleado,
+            fija=max(0.0, self.longitud_fija()),
+            largo=largo,
+            azimut=azimut,
+            total=self.longitud_actual() + largo,
+            tramos=len(self.puntos),
+            paso_azimut=self.paso_azimut,
+        )
+
+    def refrescar_cuadro(self) -> None:
+        """Lo enseña junto al cursor, o lo esconde si no hay nada que decir."""
+        cuadro = self.cuadro()
+        if cuadro is None:
+            return
+        if not self.puntos and not self._tecleado:
+            cuadro.ocultar()
+            return
+        cuadro.mostrar(self.datos_del_cuadro(), self._pixel)
+
+    # -- teclear la distancia sobre el mapa ---------------------------------
+
+    def keyPressEvent(self, evento):
+        """Teclear la medida mientras se dibuja, como en un CAD.
+
+        Se escriben los metros y se pulsa Intro: el vértice cae a esa distancia
+        exacta en la dirección en la que esté el cursor. Es la forma de trabajar
+        de quien viene de AutoCAD, y evita tener que fijar la longitud en el
+        panel antes de empezar.
+
+        Mientras hay algo tecleado, Retroceso borra cifras y Esc descarta lo
+        tecleado; solo cuando no hay nada a medio escribir vuelven a hacer lo de
+        siempre —quitar el último vértice y cancelar el dibujo—, que es lo que
+        espera quien no está usando esto.
+        """
+        texto = (evento.text() or "").strip()
+        if texto.isdigit() or (texto in (".", ",") and self._tecleado):
+            self._tecleado += "." if texto == "," else texto
+            self._refrescar_medida()
+            return
+        clave = evento.key()
+        if self._tecleado:
+            if clave in (TECLA_RETROCESO, TECLA_SUPRIMIR):
+                self._tecleado = self._tecleado[:-1]
+                self._refrescar_medida()
+                return
+            if clave == TECLA_ESC:
+                self._tecleado = ""
+                self._refrescar_medida()
+                return
+            if clave in (TECLA_ENTER, TECLA_ENTER_NUM):
+                self.confirmar_tecleado()
+                return
+        super().keyPressEvent(evento)
+
+    def confirmar_tecleado(self) -> bool:
+        """Fija la distancia tecleada y, si se puede, clava ya el vértice.
+
+        Devuelve True si el vértice quedó puesto. Teclear 0 suelta la
+        restricción: se vuelve a dibujar a pulso sin tocar el panel.
+        """
+        try:
+            valor = float(self._tecleado)
+        except ValueError:
+            self._tecleado = ""
+            return False
+        self._tecleado = ""
+        self._tecleada = max(0.0, valor)
+        if self._tecleada <= 0 or not self.puntos or self._cursor is None:
+            self._refrescar_medida()
+            return False
+        self.agregar_vertice(self._restringido(self._cursor, self._tecleada, 0.0))
+        self._punto_final = self.puntos[-1]
+        self._refrescar_medida()
+        return True
+
+    def _refrescar_medida(self) -> None:
+        """La barra de estado y el cuadro flotante dicen lo mismo, siempre."""
+        self.mostrar_estado(self.mensaje_estado(self.longitud_actual()))
+        self.refrescar_cuadro()
+
+    def limpiar(self) -> None:
+        """Al terminar o cancelar se olvida lo tecleado: manda otra vez el panel."""
+        self._tecleado = ""
+        self._tecleada = None
+        self._cursor = None
+        self._punto_final = None
+        cuadro = self._cuadro if vivo(self._cuadro) else None
+        if cuadro is not None:
+            cuadro.ocultar()
+        super().limpiar()
+
+    def activate(self):
+        """Al activarla, el teclado va al lienzo.
+
+        Las teclas de la medida las recibe la herramienta del mapa, y eso solo
+        pasa si el foco está en el lienzo. Si el usuario venía de teclear en el
+        panel, el foco se queda allí y teclear sobre el mapa no haría nada: es
+        el tipo de fallo que se achaca a que «no funciona».
+        """
+        super().activate()
+        try:
+            self.canvas.setFocus()
+        except (AttributeError, RuntimeError, TypeError):  # pragma: no cover
+            pass
+
+    def deactivate(self):
+        """Al soltar la herramienta el cuadro se va con ella."""
+        cuadro = self._cuadro if vivo(self._cuadro) else None
+        if cuadro is not None:
+            cuadro.desmontar()
+        self._cuadro = None
+        super().deactivate()
+
+    def nota_restriccion(self) -> str:
+        """Lo que se lee en la barra de estado sobre las restricciones en curso."""
+        if self._tecleado:
+            return (
+                f"Tecleando {self._tecleado} m: Intro clava el vértice a esa "
+                "distancia, Esc descarta lo tecleado."
+            )
+        largo = max(0.0, self.longitud_fija())
+        if largo <= 0:
+            return (
+                "Teclee los metros y pulse Intro para clavar el vértice a esa "
+                f"distancia. Mayús ajusta la dirección a múltiplos de {self.paso_azimut:g}°."
+            )
+        origen = "tecleada" if self._tecleada is not None else "del panel"
+        return (
+            f"Longitud fija {largo:g} m por vértice ({origen}): Ctrl libera el "
+            f"vértice (y devuelve el enganche), Mayús ajusta a {self.paso_azimut:g}°, "
+            "teclear otra medida e Intro la cambia."
+        )
+
+
 def mostrar_enganche(indicador, coincidencia) -> None:
     if indicador is None:
         return
@@ -275,6 +541,23 @@ class HerramientaPolilinea(MezclaEnganche, QgsMapTool):
         base = f"{largo:.1f} m"
         return f"{self.ayuda} — {base}. Clic derecho para terminar, Esc para cancelar."
 
+    def mostrar_estado(self, texto: str) -> None:
+        """Escribe en la barra de estado de QGIS, si la hay."""
+        try:
+            self.canvas.window().statusBar().showMessage(texto)
+        except AttributeError:
+            pass
+
+    def agregar_vertice(self, punto: QgsPointXY) -> None:
+        """Clava un vértice: la lista, la banda elástica y su marca.
+
+        Va aparte del clic porque el vértice también puede venir de teclear la
+        distancia, y las dos formas tienen que dejar exactamente lo mismo.
+        """
+        self.puntos.append(punto)
+        self.banda.addPoint(punto, True)
+        self._marcar(punto)
+
     # -- eventos ------------------------------------------------------------
 
     def canvasMoveEvent(self, evento):
@@ -287,17 +570,12 @@ class HerramientaPolilinea(MezclaEnganche, QgsMapTool):
         self.banda_temp.addPoint(self.puntos[-1], False)
         self.banda_temp.addPoint(p, True)
         largo = self.longitud_actual(p)
-        try:
-            self.canvas.window().statusBar().showMessage(self.mensaje_estado(largo))
-        except AttributeError:
-            pass
+        self.mostrar_estado(self.mensaje_estado(largo))
 
     def canvasReleaseEvent(self, evento):
         if evento.button() == BOTON_IZQUIERDO:
             p = self.punto_enganchado(evento)
-            self.puntos.append(p)
-            self.banda.addPoint(p, True)
-            self._marcar(p)
+            self.agregar_vertice(p)
             if self.max_puntos and len(self.puntos) >= self.max_puntos:
                 self.terminar()
         elif evento.button() == BOTON_DERECHO:
@@ -384,8 +662,13 @@ class HerramientaPortalateral(HerramientaPolilinea):
         self._al_generar(coords)
 
 
-class HerramientaTuberia(HerramientaPolilinea):
-    """Dibuja una tubería de conducción (matriz, secundaria, impulsión)."""
+class HerramientaTuberia(MezclaLongitudFija, HerramientaPolilinea):
+    """Dibuja una tubería de conducción (matriz, secundaria, impulsión).
+
+    Es la única con longitud fija por vértice, porque es la que se replantea:
+    una matriz se mide en tramos de la longitud del tubo o de la estaca, y el
+    lateral en cambio sale de la separación de emisores, que ya la pone el panel.
+    """
 
     def __init__(self, canvas, obtener_config: Callable[[], object], al_generar: Callable):
         super().__init__(canvas, "Tubería de conducción")
@@ -393,12 +676,23 @@ class HerramientaTuberia(HerramientaPolilinea):
         self.capturada.connect(self._procesar)
         self._al_generar = al_generar
 
+    def longitud_del_panel(self) -> float:
+        cfg = self.obtener_config()
+        try:
+            return float(getattr(cfg, "longitud_fija", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
     def mensaje_estado(self, largo: float) -> str:
         cfg = self.obtener_config()
         tipo = getattr(getattr(cfg, "tipo", None), "value", "tubería")
+        vertices = len(self.puntos)
+        detalle = f"{largo:.1f} m"
+        if self.longitud_fija() > 0 and vertices:
+            detalle += f" en {vertices} tramo(s)"
         return (
-            f"{tipo.capitalize()}: {largo:.1f} m. Enganche los extremos a la fuente "
-            "y a la cabecera. Clic derecho para terminar, Esc para cancelar."
+            f"{tipo.capitalize()}: {detalle}. {self.nota_restriccion()} "
+            "Clic derecho para terminar, Esc para cancelar."
         )
 
     def _procesar(self, coords):
@@ -748,11 +1042,7 @@ class HerramientaLineaReferencia(HerramientaPolilinea):
 
     @staticmethod
     def _con_mayusculas(evento) -> bool:
-        marca = buscar_enum(Qt, "ShiftModifier")
-        try:
-            return bool(evento.modifiers() & marca)
-        except (AttributeError, TypeError):
-            return False
+        return con_mayusculas(evento)
 
     @property
     def azimut(self) -> float:

@@ -4,20 +4,133 @@ Plugin de QGIS para el diseño hidráulico de redes de riego presurizado:
 laterales con emisores, portalaterales de uno o varios diámetros, análisis con
 EPANET, cálculo de la ADT y dimensionamiento de tuberías.
 
-Versión 0.15.0 — esqueleto funcional. Compatible con QGIS 3.28+ (PyQt5) y QGIS
-4.x (PyQt6). El núcleo de cálculo está probado (984 pruebas: 160 de la interfaz,
-la barra, los iconos, los símbolos y el ciclo de vida, 100 de sectorizar (67 del reparto y 33 del recorte contra el lindero),
-13 de la escala del sistema de coordenadas, 121 del núcleo y el
-catálogo, 108 de las ediciones masivas, los formularios y las tablas de
-catálogo, 82 de topología, revisión y perfil, 68 del diseño agronómico y la ETo,
-49 del reparto en turnos, 49 de tanques y válvulas, 47 de la ficha técnica de la
-bomba y el almacén, 40 del catálogo Pedrollo, 39 del autoensamblado, 35 de
-curvas de bomba, 30 de los generadores, 25 del ejemplo de los dos depósitos y 15 de los turnos
-sobre las capas).
+Versión 0.21.1 — esqueleto funcional. Compatible con QGIS 3.28+ (PyQt5) y QGIS
+4.x (PyQt6). El núcleo de cálculo está probado (1 383 pruebas: 305 de la
+interfaz, la barra, los iconos, los símbolos y el ciclo de vida, 153 del núcleo y
+el catálogo, 108 de las ediciones masivas, los formularios y las tablas de
+catálogo, 100 de sectorizar (67 del reparto y 33 del recorte contra el lindero),
+82 de topología, revisión y perfil, 68 del diseño agronómico y la ETo, 49 del
+reparto en turnos, 51 de tanques y válvulas, 49 de las etiquetas del plano, 49
+del marco de plantación, 47 de la ficha técnica de la bomba y el almacén, 40 del
+catálogo Pedrollo, 39 del autoensamblado, 35 de curvas de bomba, 30 de los
+generadores, 28 del ejemplo de los dos depósitos, 15 de los turnos sobre las
+capas, 13 de la escala del sistema de coordenadas, 13 del motor epyt
+forzado, 24 del metrado, 21 del golpe de ariete, 21 del deshacer, 15 de la
+presión nominal, 14 de los algoritmos de Procesos, 10 de la memoria de cálculo
+y 4 de las tareas en segundo plano).
 Diez de ellas
 se contrastan contra el motor EPANET real y otras tantas contra `refet` y `pyet`
 para la evapotranspiración. La interfaz está completa pero necesita pruebas
 dentro de QGIS.
+
+## Novedades de la 0.21
+
+### Presión nominal: en marcha y con la red parada
+
+Cada tubería con clase conocida se compara con su presión nominal
+(1 bar = 10.197 m.c.a.) en dos situaciones. **En marcha**, con la mayor de las
+presiones calculadas en sus dos extremos. **Parada**, con las válvulas de sector
+cerradas y la bomba en cierre: el caudal cae a cero, la bomba sube a su altura
+de cierre (la de la curva a Q = 0, escalada por n² si gira a otra velocidad) y
+la línea de carga se vuelve horizontal. En la parte baja de una finca con
+desnivel esa es, con mucho, la presión más alta que va a ver el tubo, y ningún
+cálculo en régimen permanente la muestra. Una reductora (PRV) la limita aguas
+abajo y se tiene en cuenta; una rompedora de presión (PBV) descuenta su consigna.
+
+Sale como aviso en *Verificar red* y después de cada cálculo, con los tramos
+afectados para ir a verlos en el mapa.
+
+### Golpe de ariete
+
+*Análisis → Presión nominal y golpe de ariete…* pide el tiempo de cierre de las
+válvulas y estima dos maniobras sobre la **conducción principal** (desde cada
+bomba, o desde cada depósito, siguiendo en cada nudo el tramo de impulsión o
+matriz que más caudal lleva):
+
+* **Parada de la bomba**, con el tiempo de Mendiluce, T = C + K·L·v/(g·Hm).
+* **Cierre de una válvula** al final, con el tiempo que se indique.
+
+La celeridad sale de Korteweg, a = √(K/ρ)/√(1 + (K/E)·(D/e)), con el módulo del
+material (PVC 3.0 GPa, PE 100 1.1 GPa, PE 80 0.8 GPa, PE de riego 0.3 GPa,
+acero 207 GPa) y el D/e del espesor, del SDR o de los diámetros. Si la
+maniobra dura menos que 2L/a vale Joukowsky (ΔH = a·v/g); si dura más,
+Michaud (ΔH = 2·L·v/(g·T)). Avisa cuando la presión de trabajo más la
+sobrepresión pasa la clase más débil de la conducción, y cuando la onda de
+depresión baja de −8 m (separación de columna, riesgo de aplastar tubería
+plástica). Es una estimación de diseño, no un análisis de transitorios.
+
+### Metrado de materiales
+
+*Análisis → Metrado de materiales…* pide un porcentaje de desperdicio para la
+tubería y guarda un libro **.xlsx** (hoja de totales, hoja por sector y notas) o
+un **.csv** con punto y coma y coma decimal, que es lo que Excel en español abre
+sin asistente. El .xlsx se escribe sin dependencias: QGIS no trae openpyxl en
+todas sus instalaciones.
+
+Las tuberías y los elementos (emisores por modelo, válvulas por tipo y
+diámetro, bombas, hidrantes, tanques) se miden o se cuentan, así que son
+exactos respecto del dibujo. Los **accesorios** son una estimación y van
+marcados: tees y cruces por el número de tuberías que llegan a un nudo,
+reducciones donde cambia el diámetro, codos de 45° o 90° por el ángulo del
+dibujo, un conector por cada lateral que sale de un portalateral, un final de
+línea por lateral y un tapón en cada extremo ciego. El sector es el campo
+`subunidad` de las capas.
+
+### Memoria de cálculo
+
+*Análisis → Memoria de cálculo…* escribe en **PDF**, **ODT** (Word y
+LibreOffice lo abren y dejan editar) o **HTML** todo lo que el plugin sabe de la
+red: criterios de diseño, diseño agronómico, descripción de la red y de los
+emisores, resultados hidráulicos con las tuberías de conducción y los nodos más
+desfavorables, turnos, ADT y potencia, presión nominal, golpe de ariete,
+metrado y observaciones. Cada sección aparece solo si hay con qué llenarla. El
+título y el responsable salen de *Proyecto → Propiedades → Metadatos*.
+
+### Deshacer con Ctrl+Z
+
+Las ediciones del plugin ya no se escriben directo en el GeoPackage: pasan por
+el búfer de edición de QGIS. Cada acción (dibujar un lateral, borrar, partir,
+sectorizar, predimensionar…) es **un** paso de deshacer con su nombre, aunque
+toque varias capas, y las capas quedan en edición como después de cualquier
+herramienta de QGIS: se guardan con el botón de siempre.
+
+En QGIS cada capa tiene su propia pila y Ctrl+Z solo actúa sobre la capa
+activa. Borrar un lateral toca nodos y tramos; deshacer en una sola dejaría
+tramos colgando de nodos que no existen. El plugin vigila las pilas y, al
+deshacer o rehacer uno de sus pasos en una capa, hace lo mismo en las demás que
+tocó ese paso.
+
+Antes de calcular y de publicar resultados se **guardan** las ediciones
+pendientes, porque las capas de resultados leen del GeoPackage y no verían lo
+que está en el búfer. El panel lo avisa. Las líneas y plantas de la siembra,
+que pueden ser decenas de miles, se escriben directo, sin deshacer.
+
+### EPANET en segundo plano
+
+El cálculo con EPANET corre en una tarea de QGIS (se ve en la barra de tareas,
+abajo a la derecha) y el mapa sigue respondiendo. Los resultados se escriben
+en las capas cuando la tarea termina. No se pueden lanzar dos cálculos a la
+vez; si se lanza otro análisis mientras corre uno, el viejo se descarta.
+
+### Algoritmos de Procesos
+
+La caja de Procesos tiene un grupo **AGROFT Hidráulica** con cinco algoritmos:
+*Calcular la red*, *Predimensionar diámetros por velocidad*, *Presión nominal y
+golpe de ariete*, *Metrado de materiales* y *Memoria de cálculo*. Toman las
+capas de nodos y tramos y dejan sus resultados en capas o archivos nuevos, sin
+tocar las de entrada, así que sirven para correr por lotes, meter en el
+modelador o llamar desde la consola:
+
+```python
+processing.run("agroft_hidraulica:calcular_red", {
+    "NODOS": "red_nodos", "TRAMOS": "red_tramos", "MOTOR": 0,
+    "SALIDA_NODOS": "TEMPORARY_OUTPUT", "SALIDA_TRAMOS": "TEMPORARY_OUTPUT",
+})
+```
+
+Usan el catálogo de emisores de fábrica y los parámetros por omisión; el
+diseño agronómico, los turnos y la ADT solo entran en la memoria cuando se
+genera desde la barra, que es donde están.
 
 ---
 
@@ -70,6 +183,14 @@ dentro de QGIS.
    ejecutable en el PATH, y muestra la versión del motor en la pestaña
    *Análisis*.
 
+   Con `epyt` los errores y avisos de EPANET no llegan como excepciones sino
+   como *warnings* de Python, y el detalle del error (el que nombra la válvula
+   o el nudo culpable) lo imprime en la consola. Desde la 0.20.2 el plugin
+   recoge las dos cosas y las muestra en el panel igual que con los otros
+   motores: un archivo que EPANET rechaza ya no pasa como cálculo correcto.
+   Como `owa-epanet` va primero en la detección, `tests/test_motor_epyt.py`
+   fuerza `epyt` para que ese camino se pruebe en cualquier máquina.
+
    Sin motor instalado el plugin usa su **solver interno**, que resuelve redes
    ramificadas —que es lo que son casi todas las redes de riego— y coincide con
    EPANET dentro de 0.02 m de presión en los casos probados. El botón *Calcular
@@ -92,10 +213,10 @@ un clic, y tenerlos en el mismo sitio obligaba a bajar por el panel para
 encontrar el botón.
 
 ```
-[panel] │ sector  lateral  portalateral  tubería  emisor  reservorio  tanque  válvula  bomba │ [Proyecto ▾] [Edición ▾] [Análisis ▾]
+[panel] │ sector  sectorizar  siembra  lateral  portalateral  tubería  emisor  reservorio  tanque  válvula  bomba │ [Proyecto ▾] [Edición ▾] [Análisis ▾]
 ```
 
-Las nueve herramientas de dibujo van sueltas, porque son las que se usan con la
+Las once herramientas de dibujo van sueltas, porque son las que se usan con la
 mano en el ratón; el resto se agrupa en tres menús para no ocupar media pantalla
 de iconos. Todas las acciones están además en *Complementos → AGROFT
 Hidráulica*, así que se les puede asignar un atajo de teclado desde
@@ -105,9 +226,9 @@ Hidráulica*, así que se les puede asignar un atajo de teclado desde
 |---|---|
 | **Proyecto** | Crear capas · Crear capa de sectores · Sanear topología · Muestrear cotas · Comprobar autoensamblado · Diseño agronómico · Curva de la bomba desde ficha técnica · Mejorar formularios |
 | **Edición de la red** | Cambiar emisores por sector · Ajustar longitud · Repetir lateral · Borrar lateral · Invertir sentido · Partir tramo · Unir tramos |
-| **Análisis** | Verificar red · Predimensionar · Turnos de riego por sectores · Calcular (interno) · Calcular con EPANET · Perfil longitudinal · Capas de resultados · Cerrar las capas de resultados · Calcular ADT · Exportar .INP |
+| **Análisis** | Verificar red · Predimensionar · Turnos de riego por sectores · Calcular (interno) · Calcular con EPANET · Perfil longitudinal · Capas de resultados · Etiquetas y sentido del flujo · Cerrar las capas de resultados · Calcular ADT · Presión nominal y golpe de ariete · Metrado de materiales · Memoria de cálculo · Exportar .INP |
 
-Los botones que dejan el ratón esperando un clic en el mapa —las siete de
+Los botones que dejan el ratón esperando un clic en el mapa —las once de
 dibujo, más borrar, invertir, partir, unir y el perfil— se quedan hundidos
 mientras están activos, y solo uno a la vez. Al pasar a cualquier herramienta de
 QGIS se sueltan y el autoensamblado vuelve a como estaba.
@@ -166,6 +287,14 @@ Editar un `.svg` a mano no sirve de nada: la siguiente generación lo pisa. Una
 prueba compara los ficheros del disco con lo que produce el script y avisa
 antes de que eso ocurra.
 
+Un dibujo que se quitó: *Sectorizar un lote* y *Líneas y plantas del cultivo*
+llevaban encima, en diagonal y en naranja, la línea de referencia que se traza
+para usarlos. Tenía su lógica —es el gesto con el que se maneja la
+herramienta—, pero a 24 píxeles esa diagonal no se lee como una línea de
+referencia: se lee como la barra de «prohibido», que es justo lo contrario de
+lo que dice un botón que sirve. Ahora quedan el lindero con su rejilla y el
+lindero con sus plantas, que es lo que cada herramienta produce.
+
 ## Flujo de trabajo
 
 1. **Proyecto ▾** → *Crear capas del proyecto* genera un GeoPackage con
@@ -193,7 +322,9 @@ antes de que eso ocurra.
 7. **Una el origen con la red**: *Dibujar tubería de conducción*, desde el reservorio o la impulsión de la bomba hasta la cabecera del
    portalateral. Sin este paso el origen queda suelto y ningún nodo recibe agua.
    Los extremos se enganchan al nodo que ya exista en ese punto; el plugin
-   activa el autoensamblado por usted (ver más abajo).
+   activa el autoensamblado por usted (ver más abajo). Si la conducción se
+   replantea a medida, ponga los metros en *Longitud por vértice* (ver
+   *Dibujar a medida* más abajo).
 8. **Análisis ▾** → *Verificar red* dice si falta algo antes de calcular;
    *Predimensionar por velocidad* asigna diámetros a lo que no los tenga; y
    *Calcular* resuelve la red y abre el grupo **Resultados** con la presión, la
@@ -905,6 +1036,78 @@ Capas de resultados* lo rehace a mano, y *Cerrar las capas de resultados* lo
 quita del panel: eso no borra ningún dato, los resultados siguen en los campos
 de `red_nodos` y `red_tramos`.
 
+### Etiquetas sobre el plano
+
+En el panel, pestaña **Análisis**, el grupo *Etiquetas del plano* dice lo que hay
+puesto, trae la casilla de la flecha —que se aplica al momento— y el botón
+*Elegir qué se etiqueta…*. Ese botón y la entrada *Análisis ▾ → Etiquetas y
+sentido del flujo…* de la barra abren la misma ventana: dos puertas, lo mismo
+detrás. Escribe los números encima de los elementos, que es como se revisa un
+plano de verdad. Dos columnas de casillas:
+
+| En las tuberías | En los nodos |
+|---|---|
+| Identificador, caudal (L/s), velocidad (m/s), longitud, diámetro comercial, diámetro interior, pérdida de carga, gradiente, material | Identificador, presión, carga piezométrica, cota, demanda, caudal emitido, presión nominal del emisor |
+
+Vienen marcados **caudal y velocidad** en las tuberías y **presión** en los
+nodos: con eso el plano contesta de un vistazo las tres preguntas de siempre. Si
+el agua va por donde debe, si la tubería la aguanta y si llega al emisor. La
+letra es de 7 puntos con halo blanco, y las dos cosas se pueden cambiar.
+
+Las etiquetas van sobre las capas del grupo **Resultados**, no sobre las de
+diseño: el plano con el que se dibuja se queda limpio. Se aplican sobre el grupo
+que ya esté publicado, sin rehacerlo, porque rehacerlo perdería lo que usted
+tenga encendido; y se vuelven a poner solas en cada cálculo. Se recuerdan entre
+proyectos: son una costumbre de quien dibuja, no un dato del riego.
+
+Tres detalles que se decidieron pensando en la lectura del plano:
+
+* **Un dato que falta no borra la etiqueta entera.** En QGIS el operador `||`
+  devuelve NULL si alguno de sus lados es NULL, así que una tubería sin velocidad
+  calculada dejaría de enseñar también su caudal, y eso en pantalla se lee como
+  «aquí no pasa agua». Cada dato va envuelto en su propio condicional y las
+  piezas se juntan quitando antes las vacías.
+* **El caudal se etiqueta en magnitud.** El signo lo dice la flecha: «-3.2 L/s»
+  obliga a recordar en qué sentido se dibujó el tramo, «3.2 L/s» con la flecha
+  apuntando aguas abajo no obliga a nada.
+* **La expresión está a la vista** en la ventana y se puede copiar al editor de
+  etiquetas de la capa. Quien quiera otro redondeo, otra unidad o un texto fijo
+  delante, sigue desde ahí.
+
+### El sentido del flujo
+
+La misma ventana trae la casilla de la flecha, que es el *Flow arrow* de EPANET:
+una punta de flecha en el punto medio de cada tramo. Va en **su propia capa** del
+grupo, «Sentido del flujo», y encima de la que se esté mirando, de modo que el
+sentido se ve sin cambiar de vista.
+
+La punta es un **dardo con la cola entrante**: dos barbas y una muesca hacia el
+centro. Esa muesca es lo que hace que la figura se lea como un sentido y no como
+un triángulo suelto, y además le da un eje claro cuando gira con la tubería. Va
+en verde azulado, con un contorno oscuro fino que es lo que la separa del fondo
+cuando cae sobre la copa de una palma, que es del mismo verde. El dibujo está en
+`resources/simbolos/flecha.svg` y lo genera `gen_simbolos.py`.
+
+El dardo **apunta a la derecha** en el archivo, y no es un detalle de gusto: una
+línea de marcadores le pasa al símbolo el ángulo del tramo medido **desde el
+este**, que es el motivo de que la propia punta de flecha de fábrica de QGIS
+esté definida hacia +x. Dibujada hacia arriba —como salió en la 0.17.1— la
+flecha aparece girada un cuarto de vuelta respecto de la tubería.
+
+La flecha gira con la línea y, cuando el caudal sale **negativo**, se le suman
+180°. Un caudal negativo significa que el agua va al revés de como se dibujó el
+tramo, y es justo el caso en el que leer el signo en la tabla se presta a
+equivocarse. El giro va por propiedad definida por datos, así que se recalcula en
+cada cálculo sin volver a tocar el estilo.
+
+La capa lleva filtro, y por dos motivos. Solo los tramos **con caudal**: una
+flecha sobre un tramo cerrado, o sobre uno que todavía no se ha calculado, diría
+que por ahí va agua. Y solo las **tuberías**: una bomba y una válvula son tramos
+en EPANET, pero en el plano son dos nodos casi pegados con su propio símbolo
+encima —el círculo y el corbatín—, así que la flecha les caería justo sobre el
+icono y taparía lo único que los identifica. El sentido ahí se lee en la tubería
+que entra y en la que sale.
+
 ## Autoensamblado
 
 **Todas** las herramientas del plugin enganchan: lateral, portalateral, tubería,
@@ -942,6 +1145,55 @@ En **Proyecto → Autoensamblado** se puede desactivar, cambiar la tolerancia
 (12 px por defecto) o extenderlo a todas las capas del proyecto. El botón
 *Comprobar autoensamblado* activa el del proyecto en el momento, muestra cómo
 quedó capa por capa y recuerda que el dibujo no depende de eso.
+
+## Dibujar a medida (tipo CAD)
+
+Hay dos formas, y la segunda es la que se parece a AutoCAD.
+
+**Tecleando la medida mientras dibuja.** Con la herramienta *Dibujar tubería de
+conducción* activa, apunte la dirección con el ratón, escriba los metros y pulse
+**Intro**: el vértice cae a esa distancia exacta. No hay que preparar nada antes.
+La medida tecleada se queda puesta para los clics siguientes, teclear otra la
+cambia y teclear **0** e Intro la suelta. Mientras escribe, Retroceso borra
+cifras y Esc descarta lo escrito, sin tocar el trazo.
+
+Junto al cursor aparece un **cuadro flotante** con lo que se está tecleando, el
+azimut del segmento y, en cuanto hay más de un tramo, el total acumulado. Es la
+entrada dinámica de un CAD: el número se lee donde está mirando el ojo, que es la
+punta del cursor, y no en la barra de estado, a un palmo y en letra pequeña. El
+cuadro no recibe el teclado ni el ratón —las teclas las sigue capturando la
+herramienta— y se aparta solo cuando el cursor llega al borde del lienzo. Al
+activar la herramienta, el foco del teclado pasa al lienzo: si viniera de teclear
+en el panel, las cifras se habrían quedado allí.
+
+**Fijándola antes en el panel.** Pestaña **Dibujo**, primer grupo, *Dibujo a
+medida (tipo CAD)* → *Longitud por vértice*. Con 0 se dibuja a pulso, como
+siempre. Con un número —100 m, la longitud del tubo, la de la estaca— cada clic
+deja un tramo de esa longitud **exacta** en la dirección que marque el ratón: la
+dirección se apunta, que es lo que el ratón sabe hacer, y la medida la pone el
+número. Cinco clics dejan una matriz de 500 m exactos, y el campo `longitud` sale
+de la geometría sin corregir nada a mano después.
+
+Va solo en la conducción, que es la que se replantea. El lateral no la necesita:
+su medida sale de la separación de emisores, que ya la pone el panel.
+
+Tres detalles que se decidieron pensando en el campo:
+
+* **El primer vértice es libre y se engancha.** Es el que ancla la conducción a
+  la fuente o al hidrante, y ahí no hay longitud que restringir todavía.
+* **Ctrl libera el vértice**: vuelve el enganche y la longitud la pone el ratón.
+  Hace falta para cerrar el último tramo justo en un nodo que ya existe, porque
+  un hidrante casi nunca cae a una distancia redonda del vértice anterior.
+* **Mayús ajusta la dirección** a múltiplos de 15°, con o sin longitud fija.
+  Libre por omisión, porque el trazo de una zanja es el que es; ajustado cuando
+  se busca el ángulo redondo o el paralelo exacto a un lindero. Es la misma tecla
+  y el mismo paso que en la línea de referencia de *Sectorizar*.
+
+Con la restricción activa el enganche se descarta a propósito en los vértices
+restringidos. Si un nodo a 12 píxeles pudiera ganarle a los 100 m pedidos, la
+longitud dejaría de ser fija sin que se viera en pantalla, y eso es peor que no
+tenerla. La barra de estado dice en todo momento qué está restringido, cuántos
+tramos van y cuánto suman.
 
 ### Por qué el plugin ya no llama a `snapToMap()`
 
@@ -1078,18 +1330,22 @@ no tiene columna de estado.
 
 ### Qué resuelve el solver interno, y qué no
 
+Los nombres son los de la traducción al castellano de epanet-js, con la sigla
+de EPANET delante: así aparecen en la ventana de la válvula, en el formulario
+de atributos y en el metrado.
+
 De los siete tipos, el solver propio resuelve exactamente tres, y **coinciden con
 EPANET hasta el milímetro** en las pruebas contra el motor real:
 
 | Tipo | Solver interno |
 |---|---|
-| **PRV** reductora | Sí. Calcula la carga que habría sin ella y, si supera `cota + consigna`, se la recorta; si no llega, la trata como abierta. Es lo mismo que hace EPANET al ponerla «activa» u «abierta». |
-| **PBV** rotura de carga | Sí: se come la consigna. |
-| **TCV** estranguladora | Sí: la consigna es un coeficiente K de pérdida local corriente. |
-| **PSV** sostenedora | No. Estrangula en función de lo que pasa aguas arriba. Se calcula abierta. |
-| **FCV** limitadora de caudal | No. Solo puede *recortar* el caudal, y recortarlo obliga a repartir el déficit aguas abajo, que es otro problema. Se calcula abierta. |
-| **GPV** propósito general | No. Sigue la curva de pérdida que se le escriba. |
-| **PCV** de posición | No. La consigna es el % de apertura y la curva la relaciona con el K. |
+| **PRV** Válvula Reductora de Presión | Sí. Calcula la carga que habría sin ella y, si supera `cota + consigna`, se la recorta; si no llega, la trata como abierta. Es lo mismo que hace EPANET al ponerla «activa» u «abierta». |
+| **PBV** Válvula Rompedora de Presión | Sí: se come la consigna. |
+| **TCV** Válvula de Regulación por Estrangulamiento | Sí: la consigna es un coeficiente K de pérdida local corriente. |
+| **PSV** Válvula de Mantenimiento de Presión | No. Estrangula en función de lo que pasa aguas arriba. Se calcula abierta. |
+| **FCV** Válvula de Control de Caudal | No. Solo puede *recortar* el caudal, y recortarlo obliga a repartir el déficit aguas abajo, que es otro problema. Se calcula abierta. |
+| **GPV** Válvula de Propósito General | No. Sigue la curva de pérdida que se le escriba. |
+| **PCV** Válvula de Control Posicional | No. La consigna es el % de apertura y la curva la relaciona con el K. |
 
 Las tres que no resuelve **se avisan**, y no como una nota al pie. Es el caso
 más peligroso del plugin, porque el resultado *parece* bueno: con una FCV de
@@ -1456,6 +1712,135 @@ pruebas del recorte usan **shapely**, que por dentro es el mismo GEOS que usa
 QGIS, y comprueban la invariante que lo resume todo —la suma de los sectores es
 el lote— con lindero en L y con la línea girada.
 
+## Líneas y plantas del cultivo
+
+Botón *Líneas y plantas del cultivo*, en la barra.
+
+El marco de plantación es el plano que se lleva al campo: por dónde van las
+líneas, a qué distancia queda cada planta y cuántas hay de verdad. El riego se
+dibuja sobre él —el lateral va por la línea de plantas y el gotero al pie de
+cada una—, así que tenerlo en el proyecto ahorra medirlo dos veces.
+
+Se dibuja con dos clics una **línea de referencia** dentro del sector que quiere
+sembrar, igual que en *Sectorizar*: esa línea marca la dirección de las filas y
+todo el marco sale paralelo a ella. Luego la ventana pide lo de siempre —marco,
+separación entre líneas, separación entre plantas y las dos distancias al
+borde— y enseña la cuenta **antes** de hacerla: «Marco de 9 × 7.8 m: 142
+plantas/ha. Hasta 1 480 plantas en 37 líneas». Va con «hasta» a propósito,
+porque esa es la cuenta de los marcos enteros y un lote nunca llena su
+rectángulo.
+
+### Uno, varios o todos los sectores
+
+Arriba del todo, la ventana trae **la lista de sectores con casillas**, con su
+superficie, su cultivo y su retiro; viene marcado el del primer clic y hay dos
+botones, *Todos* y *Ninguno*. Sembrar la finca entera es un caso tan normal como
+sembrar un lote, y obligar a repetir el gesto veinte veces habría sido la forma
+más segura de que nadie lo usara. La cuenta de abajo sigue a lo marcado, así que
+antes de aceptar se ve cuántas plantas van a salir en total.
+
+Dos maneras de repartir el replanteo entre los sectores elegidos:
+
+| Rejilla | Qué hace | Cuándo |
+|---|---|---|
+| **Continua** | Un solo replanteo sobre el marco que envuelve a todos; cada sector se queda con el trozo que le toca | Una plantación con calles internas: las filas siguen de largo y solo las corta el lindero |
+| **Cada sector desde su lindero** | Cada uno mide sus distancias al borde desde su propio lindero | Lotes independientes, con caminos por medio, que se siembran por separado |
+
+La diferencia se ve en el primer camino: con la rejilla continua, las plantas
+del lote de enfrente caen en la **prolongación** de las del anterior, y esa es la
+línea de vista que uno espera al mirar una palmera a doscientos metros. Con la
+otra, cada lote vuelve a empezar la cuenta y las filas quedan desfasadas.
+
+**Lo que trae cada sector manda.** Si en la capa dice que se retiran 3 m del
+lindero, es porque allí hay un dren o un camino, y eso no lo sabe quien teclea un
+número para toda la finca; igual con el cultivo. El retiro y el cultivo de la
+ventana valen para los sectores que no traigan nada guardado.
+
+La densidad que se devuelve al diseño agronómico es la del **conjunto**: todas
+las plantas contadas entre todas las hectáreas de los sectores elegidos. Un lote
+con mucho retiro baja la media, que es justo lo que tiene que pasar cuando lo que
+se está calculando es el caudal de la bomba.
+
+| Dato | Qué es |
+|---|---|
+| Marco | Rectangular o tresbolillo |
+| Entre líneas | Separación entre filas de siembra |
+| Entre plantas | Separación dentro de la fila |
+| A la primera línea | Del lindero a la primera fila |
+| A la primera planta | Del lindero a la primera planta de cada fila |
+| Retiro del borde | Franja que se deja sin sembrar, todo alrededor |
+
+Las dos distancias de arranque van **por separado** porque son dos cosas
+distintas: una se mide a través de las filas y la otra a lo largo de ellas, y en
+un marco de 9 × 7.8 obligarlas a coincidir descuadra una de las dos. Vienen
+puestas a media separación, que es lo que se replantea en campo cuando nadie ha
+dicho otra cosa.
+
+**Tresbolillo.** Las líneas alternas se corren media separación y cada planta
+queda en el hueco de las dos de al lado. Conviene decir lo que *no* hace: con
+las mismas dos separaciones **no mete más plantas**; la densidad es idéntica, lo
+que cambia es la distancia real entre vecinas de filas contiguas, que es mayor.
+El botón *Tresbolillo equilátero* pone la separación entre filas en sen(60°) por
+la separación entre plantas, que es la cuenta que todo el mundo hace a mano y
+casi nadie recuerda: 9 m entre plantas piden 7.79 entre filas para que cada una
+quede a la misma distancia de sus seis vecinas.
+
+Se escriben dos capas en el mismo GeoPackage: `riego_lineas_siembra` (con
+sector, cultivo, marco, largo y cuántas plantas le tocaron) y `riego_plantas`
+(sector, cultivo, línea y orden dentro de la línea). **Cada línea y cada planta
+llevan el sector al que pertenecen**, que es de donde salen luego el hidrante y
+el turno. Cada una se puede apagar en
+la ventana; con cien mil plantas, la capa de líneas sola ya sirve para
+replantear y pesa mil veces menos.
+
+### El recorte manda, y no se prueba planta por planta
+
+El marco se traza sobre el rectángulo girado que envuelve al sector y después se
+**recorta contra el lindero con GEOS**, que es quien sabe de lotes cóncavos, con
+huecos y en varias partes. El `retiro_m` del sector se aplica encogiendo el
+polígono, que es lo que de verdad significa «a tantos metros del borde» en un
+lote que no es un rectángulo.
+
+Las plantas **no** se prueban una a una contra el polígono. Serían cien mil
+pruebas de punto en polígono y no hacen falta: la línea ya está recortada, así
+que cada trozo que quedó dice exactamente entre qué distancias hay terreno, y
+basta comparar números. En una finca de treinta hectáreas eso es la diferencia
+entre un segundo y varios minutos. La prueba, en cambio, sí las comprueba una a
+una con shapely: el atajo tiene que dar el mismo resultado que la pregunta
+directa, y si algún día dejara de darlo, se vería.
+
+La cuenta previa tampoco replantea nada: saber cuántas plantas caben es una
+división, y hacerla aparte permite decir que un marco no cabe **antes** de
+reservar memoria para él. Un marco de cinco kilómetros con cinta de riego da
+cincuenta millones de posiciones: construirlas para luego decir que son
+demasiadas eran cinco segundos y dos gigas, que dentro de QGIS no es un aviso
+sino un cuelgue. Por lo mismo, de una rejilla continua solo se construye lo que
+cae dentro de cada lindero: el camino que hay entre dos lotes no se replantea
+para tirarlo después, y dos huertos a un kilómetro no disparan el tope por la
+superficie que hay entre ellos.
+
+### El puente con el diseño agronómico
+
+Va en los dos sentidos. La ventana **abre con el marco que ya tenga puesto en
+Agronomía** —teclearlo dos veces es la forma más segura de que un día no
+coincidan— y, al sembrar, le devuelve la **densidad realmente contada**: plantas
+por hectárea del sector, no la división del marco.
+
+La diferencia no es cosmética. En un lote irregular el recorte se come más del
+diez por ciento de lo que promete el marco, y esa cifra multiplica al caudal por
+planta: es el caudal por hectárea, o sea el de la bomba. La dosis de cada planta
+no cambia, porque su marco sigue siendo el mismo y el suelo que explora también;
+lo que cambia es cuántas hay que regar a la vez.
+
+La ventana de Agronomía lo dice cuando está usándola —«86 plantas/ha **contadas
+en el plano** (el marco daría 100)»— y la olvida en cuanto alguien cambia el
+marco a mano: unas plantas contadas con 10 × 10 no describen un 9 × 9, y seguir
+usándolas sería mentir con un número preciso.
+
+De paso, esa ventana **ya no se vacía al cerrarse**: vuelve a abrirse con lo que
+se tecleó, clima incluido. Rellenar doce meses de lluvia para que se borren al
+cerrar es de las cosas que hacen que un cálculo se haga una sola vez.
+
 ## Turnos de riego
 
 *Análisis → Turnos de riego por sectores…*
@@ -1621,6 +2006,56 @@ repartido** conservando los dos extremos, y el tope subió a 1200.
 | Variación de presión | `core.dimensionado.verificar_lateral` | Christiansen con primera salida a media separación, corrección de Jensen-Fratini y longitud equivalente por conexión del emisor. La "regla del 20%" generalizada al exponente x real: Δp_adm = (Δq/q)/x · p_nom. En emisores autocompensantes (x ≈ 0) el caudal no depende de la presión, así que lo que manda es la banda de regulación: Δp_adm = p_max − p_min |
 | Diámetro económico | `core.dimensionado.por_diametro_economico` | Mínimo costo anual = CRF·(costo·L) + tarifa·kWh/año. Requiere precios cargados en el catálogo |
 | Telescópico | `core.dimensionado.dimensionar_portalateral` | Programación dinámica con frente de Pareto sobre (pérdida, costo), con diámetro no creciente aguas abajo y tope de diámetros distintos. Es el **óptimo exacto**, verificado contra enumeración exhaustiva |
+
+## Hasta dónde vale Hazen-Williams
+
+Hazen-Williams se ajustó con agua en tuberías de abastecimiento: régimen
+turbulento y diámetros de conducción. En un lateral de riego el Reynolds baja
+tanto que la fórmula se separa de Darcy-Weisbach, **y lo hace por debajo**.
+Medido sobre una cinta de 13.8 mm interiores, contra Darcy-Weisbach con
+Swamee-Jain:
+
+| Reynolds | hf de Hazen-Williams / hf de Darcy-Weisbach |
+|---|---|
+| 51 000 | 1.00 |
+| 25 500 | 0.95 |
+| 13 900 | 0.89 |
+| 7 700 | 0.83 |
+| 3 800 | 0.78 |
+| 500 (laminar) | 0.33 |
+
+Ese es el lado peligroso: una pérdida subestimada es una presión de entrada
+subestimada, y en campo eso se ve como emisores que no llegan al final del
+lateral. Por eso el plugin avisa, en dos sitios y solo cuando el desvío pasa del
+10 %, que es el umbral por debajo del cual no merece ruido:
+
+- al **verificar un lateral**, con su propio caudal, antes de dibujar nada;
+- al **verificar la red** ya calculada, listando las tuberías afectadas y
+  nombrando la peor con su desvío.
+
+No se avisa por el diámetro sino por el desvío real. Una tubería de 32 mm a
+buena velocidad está dentro del 10 % y no merece mensaje; la misma tubería con
+el caudal de un lateral, sí. El aviso nunca bloquea el cálculo.
+
+Nótese que el desvío **no es monótono** con el caudal. El peor caso no está en
+el caudal más pequeño sino en la banda de transición, entre Reynolds 2300 y
+4000, donde el plugin interpola entre laminar y turbulento; más abajo, ya en
+laminar franco, vuelve a dispararse.
+
+### La conexión del emisor, con el método del proyecto
+
+La pérdida que añade el emisor dentro del tubo se cuenta como longitud
+equivalente: 0.23 m para inserción exterior, 0.10 m para integrado en línea,
+0.35 m para emisor grande, y lo que diga el fabricante si se pasa a mano. Hasta
+la 0.17.3 esa parte se calculaba **siempre con Hazen-Williams**, aunque el
+proyecto estuviera en Darcy-Weisbach: en una cinta daba 6.92 m donde
+Darcy-Weisbach da 7.67, y sobre todo mezclaba dos leyes de fricción dentro de la
+misma suma. Ahora sigue al método del proyecto.
+
+Importa sobre todo en cinta. Con emisores cada 10 cm y 0.10 m equivalentes por
+emisor, el lateral se comporta **como si midiera el doble**: en una cinta de
+60 m la pérdida pasa de 2.33 a 3.93 m y el CU de 96.7 a 93.5 %. Ese dato del
+fabricante pesa más que afinar la rugosidad.
 
 ## Cuando el portalateral no se puede dimensionar
 
@@ -1867,6 +2302,18 @@ del lateral.
 ## Estructura
 
 ```
+plugin.py      el esqueleto: estado, carga y descarga, barra y despacho
+acciones/      las acciones del plugin, una clase mixin por tema
+  proyecto     capas, formularios, sanear, cotas del DEM
+  dibujo       herramientas de dibujo y autoensamblado
+  edicion      emisores del sector, longitud, repetir, borrar, partir, unir
+  lienzo       coordenadas del lienzo y la herramienta de señalar
+  sectores     sectores, sectorizar un lote, siembra
+  agronomia    diseño agronómico y ficha de la bomba
+  analisis     verificar, perfil, turnos, cálculo, resultados, ADT, INP
+  informes     presión nominal, golpe de ariete, metrado, memoria
+  comun        el paso de deshacer y ayudas compartidas
+procesos/      proveedor y algoritmos de la caja de Procesos
 compat.py      capa Qt5/Qt6 y QGIS 3/4 (enums, QAction, tipos de campo)
 diagnostico.py comprobación de compatibilidad desde la consola de QGIS
 core/          Python puro, sin QGIS — todo lo testeable
@@ -1888,10 +2335,20 @@ core/          Python puro, sin QGIS — todo lo testeable
   epanet       detección y ejecución del motor (wntr / epyt / owa / ejecutable)
   dimensionado los cuatro criterios
   turnos       reparto de sectores en turnos, cronograma y recorte de la red
+  sectorizar   rejilla girada, reparto, retales y calles
+  siembra      marco de plantación: líneas, plantas y densidad
+  etiquetas    qué se etiqueta y la expresión que lo escribe
   red          modelo: nodos (union, emisor, reservorio, tanque…) y tramos
                (tubería, bomba, válvula con sus seis tipos de EPANET)
   adt          altura dinámica total desglosada y selección de bomba
+  presiones    presión nominal en marcha y con la red parada
+  ariete       golpe de ariete: Korteweg, Joukowsky, Michaud, Mendiluce
+  metrado      tuberías, elementos y accesorios por sector
+  memoria      la memoria de cálculo en HTML
+  xlsx         escritor de .xlsx sin dependencias
 gis/           puente con QGIS
+  deshacer     búfer de edición, pasos de deshacer y pilas enlazadas
+  tareas       cálculos en segundo plano con QgsTask
   capas        esquema y creación del GeoPackage (nodos, tramos, sectores)
   sectores     capa de polígonos ↔ core.geometria: lectura, CRS, dibujo, área
   enganche     enganche propio del plugin + autoensamblado temporal del proyecto
@@ -1904,6 +2361,9 @@ gis/           puente con QGIS
   dem          muestreo de cotas y perfiles
   constructor  capas ↔ modelo, saneamiento de topología
   resultados   volcado de resultados y simbología
+  sectorizar   recorte de la rejilla contra el lindero, con GEOS
+  siembra      recorte de las líneas de siembra y escritura de las dos capas
+  etiquetas    etiquetado de las capas del grupo Resultados
 gui/           interfaz
   barra        catálogo de acciones y barra de herramientas
   herramientas QgsMapTool de dibujo y de señalar
@@ -1913,15 +2373,20 @@ gui/           interfaz
   dialogo_bomba ficha técnica: tabla, unidades, BEP, NPSH y catálogo
   dialogo_turnos reparto editable, cronograma y avisos
   dialogo_elementos niveles del tanque y tipo/consigna de la válvula
+  dialogo_sectorizar criterio, calles, carretera y azimut
+  dialogo_siembra marco, separaciones y distancias al borde
+  dialogo_etiquetas qué campos se etiquetan, tamaño, halo y flecha
+  cuadro_medida cuadro flotante con la medida junto al cursor
   lienzo       paleta y ejes comunes a todos los gráficos
   perfil       dibujo del perfil con QPainter (sin matplotlib)
   grafico_bomba altura, rendimiento y NPSH en paneles apilados
   grafico_eto  demanda mensual y necesidad neta, con el mes de diseño
   panel        panel acoplable: los parámetros
+  exportar     la memoria a PDF, ODT o HTML con Qt
 resources/
-  iconos/      33 SVG generados por gen_iconos.py: tarjeta teñida por grupo
-  simbolos/    6 SVG de gen_simbolos.py: lo que se pinta sobre la ortofoto
-tests/         984 pruebas (núcleo, topología, interfaz, ciclo de vida, enganche)
+  iconos/      39 SVG generados por gen_iconos.py: tarjeta teñida por grupo
+  simbolos/    7 SVG de gen_simbolos.py: lo que se pinta sobre la ortofoto
+tests/         1 383 pruebas (núcleo, topología, interfaz, ciclo de vida, enganche)
 ```
 
 ## Panel de mensajes
@@ -1977,6 +2442,8 @@ python3 tests/test_valvulas_tanques.py # tanques, válvulas y el .INP
 python3 tests/test_dos_depositos.py # flujo por gravedad entre dos depósitos
 python3 tests/test_sectorizar.py    # partir un lote: rejilla, reparto y retales
 python3 tests/test_sectorizar_gis.py # el recorte contra el lindero, con GEOS
+python3 tests/test_siembra.py       # el marco de plantación y su recorte
+python3 tests/test_etiquetas.py     # etiquetas del plano y flecha de sentido
 python3 tests/test_escala.py        # ¿los metros del mapa son metros del suelo?
 python3 -m pytest tests/ -q         # todo junto
 ```

@@ -161,6 +161,11 @@ class DatosAgronomicos:
     cultivo: str = ""
     marco_plantas: float = 9.0        # m entre plantas de la misma fila
     marco_filas: float = 9.0          # m entre filas
+    #: plantas/ha contadas sobre el plano, cuando se han dibujado. 0 = usar el
+    #: marco. El marco da una división exacta; el terreno, no: los bordes y las
+    #: esquinas se comen plantas, y en un lote irregular la diferencia pasa del
+    #: diez por ciento. Donde se nota es en el caudal por hectárea.
+    densidad_real: float = 0.0
     area_sombreada: float = 0.6       # fracción del marco que sombrea la planta
     metodo_kl: str = PROMEDIO_CENTRAL
     kl_manual: float = 1.0
@@ -203,6 +208,16 @@ class DatosAgronomicos:
 
     @property
     def plantas_por_ha(self) -> float:
+        """Las contadas sobre el plano si las hay; si no, las del marco.
+
+        No se toca `area_por_planta` a propósito. La dosis de una planta sale
+        de su marco, que es el suelo que explora y la sombra que da; que en el
+        borde del lote falten plantas no hace que la de en medio transpire más.
+        Lo que sí cambia con la cuenta real es cuántas hay que regar a la vez,
+        y de ahí el caudal por hectárea.
+        """
+        if self.densidad_real > 0:
+            return self.densidad_real
         return 10000.0 / self.area_por_planta
 
     @property

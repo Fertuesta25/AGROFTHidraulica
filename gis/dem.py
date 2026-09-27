@@ -14,6 +14,7 @@ from qgis.core import (
 )
 
 from ..compat import buscar_enum
+from .deshacer import escritura
 
 FORMATO_VALOR = buscar_enum(QgsRaster, "IdentifyFormatValue")
 if FORMATO_VALOR is None:  # QGIS 4: Qgis.RasterIdentifyFormat.Value
@@ -115,7 +116,7 @@ def actualizar_cotas(
         cambios[f.id()] = {idx: round(z, 3)}
 
     if cambios:
-        capa_nodos.dataProvider().changeAttributeValues(cambios)
+        escritura(capa_nodos).changeAttributeValues(cambios)
         capa_nodos.triggerRepaint()
     return len(cambios), sin_dato
 

@@ -22,6 +22,8 @@ from typing import Callable, List, Optional, Tuple
 
 from qgis.core import QgsProject, QgsVectorLayer
 
+from ..core import etiquetas as nucleo_etiquetas
+from . import etiquetas as etiquetas_mod
 from . import resultados as res_mod
 
 NOMBRE_GRUPO = "Resultados"
@@ -74,6 +76,22 @@ CAPAS: Tuple[CapaResultado, ...] = (
         "estilo_emisores_bajos",
         filtro="\"tipo\" = 'emisor' AND \"presion\" < \"p_req\"",
         ayuda="Los que no llegan a su presión nominal: ahí baja la uniformidad.",
+    ),
+)
+
+#: La capa de flechas no es una vista más: no se apaga al encender otra, porque
+#: va ENCIMA de la que se esté mirando. Por eso se añade la primera del grupo y
+#: fuera de `CAPAS`, que son excluyentes entre sí.
+FLECHAS = CapaResultado(
+    "Sentido del flujo",
+    "tramos",
+    "estilo_flechas",
+    filtro=nucleo_etiquetas.FILTRO_FLECHAS,
+    encendida=True,
+    ayuda=(
+        "La punta de flecha en el medio de cada tubería, como el «Flow arrow» de "
+        "EPANET. Solo donde hay caudal —un tramo cerrado no lleva flecha— y solo "
+        "en tuberías: sobre una bomba o una válvula taparía su propio símbolo."
     ),
 )
 
@@ -174,6 +192,7 @@ def publicar(
     capa_nodos: QgsVectorLayer,
     capa_tramos: QgsVectorLayer,
     nombre: str = NOMBRE_GRUPO,
+    etiquetas: Optional[nucleo_etiquetas.Opciones] = None,
 ) -> Tuple[int, List[str]]:
     """Crea (o rehace) el grupo de resultados. Devuelve (cuántas, mensajes).
 
@@ -197,7 +216,7 @@ def publicar(
 
     proyecto = QgsProject.instance()
     creadas = 0
-    for spec in CAPAS:
+    for spec in _especificaciones(etiquetas):
         base = capa_nodos if spec.origen == "nodos" else capa_tramos
         capa = _duplicar(base, spec.titulo)
         if capa is None or not capa.isValid():
@@ -218,6 +237,8 @@ def publicar(
                 capa.setAbstract(spec.ayuda)
             except (RuntimeError, AttributeError):
                 pass
+        if etiquetas is not None and spec is not FLECHAS:
+            etiquetar(capa, spec.origen, etiquetas)
         proyecto.addMapLayer(capa, False)
         nodo = grupo.addLayer(capa)
         if nodo is not None:
@@ -238,6 +259,139 @@ def publicar(
             "diseño conservan su simbología.",
         )
     return creadas, mensajes
+
+
+def _especificaciones(etiquetas) -> List[CapaResultado]:
+    """Las vistas que toca crear: las de siempre y, si se piden, las flechas."""
+    especificaciones = list(CAPAS)
+    if etiquetas is not None and etiquetas.flechas:
+        especificaciones.insert(0, FLECHAS)
+    return especificaciones
+
+
+def etiquetar(capa: QgsVectorLayer, origen: str, opciones) -> bool:
+    """Pone en la capa las etiquetas que le tocan según de dónde salga.
+
+    Es lo único que distingue un nodo de un tramo aquí: los campos que se
+    etiquetan son distintos, y la colocación también —alrededor del punto, encima
+    de la línea—.
+    """
+    if origen == "nodos":
+        expresion = nucleo_etiquetas.expresion_de_nodos(opciones)
+    else:
+        expresion = nucleo_etiquetas.expresion_de_tramos(opciones)
+    return etiquetas_mod.aplicar(
+        capa,
+        expresion,
+        tamano=opciones.tamano,
+        halo=opciones.halo,
+        linea=(origen != "nodos"),
+    )
+
+
+def aplicar_etiquetas(
+    opciones: nucleo_etiquetas.Opciones,
+    capa_tramos: Optional[QgsVectorLayer] = None,
+    nombre: str = NOMBRE_GRUPO,
+) -> Tuple[int, List[str]]:
+    """Cambia etiquetas y flechas del grupo QUE YA ESTÁ publicado.
+
+    Se hace sobre el grupo existente y no rehaciéndolo porque rehacerlo pierde lo
+    que el usuario tenga encendido y vuelve a recorrer las cinco vistas: cambiar
+    una etiqueta no puede costar eso. Devuelve (capas tocadas, mensajes).
+    """
+    mensajes: List[str] = []
+    grupo = buscar_grupo(nombre)
+    if grupo is None:
+        return 0, [
+            f"No hay grupo «{nombre}». Calcule la red y publique las capas de "
+            "resultados; las etiquetas se aplican solas al hacerlo."
+        ]
+
+    tocadas = 0
+    flechas_puestas = False
+    for nodo in list(grupo.findLayers()):
+        capa = nodo.layer()
+        if capa is None:
+            continue
+        try:
+            titulo = capa.name()
+        except (RuntimeError, AttributeError):
+            continue
+        if titulo == FLECHAS.titulo:
+            flechas_puestas = True
+            if not opciones.flechas:
+                _quitar_capa(grupo, nodo, capa)
+                flechas_puestas = False
+                mensajes.append("Flechas de sentido quitadas.")
+            continue
+        origen = "tramos" if etiquetas_mod.es_de_lineas(capa) else "nodos"
+        if etiquetar(capa, origen, opciones):
+            tocadas += 1
+
+    if opciones.flechas and not flechas_puestas:
+        if _anadir_flechas(grupo, capa_tramos):
+            tocadas += 1
+            mensajes.append("Flechas de sentido del flujo añadidas al grupo.")
+        else:
+            mensajes.append(
+                "No se pudo crear la capa de flechas; el resto de las etiquetas sí."
+            )
+
+    mensajes.insert(0, f"Etiquetas: {nucleo_etiquetas.resumen(opciones)}.")
+    return tocadas, mensajes
+
+
+def _quitar_capa(grupo, nodo, capa: QgsVectorLayer) -> None:
+    """Saca la capa del árbol Y del proyecto, en ese orden.
+
+    Quitarla solo del proyecto deja el nodo del árbol apuntando a nada, y
+    quitarla solo del árbol la deja registrada e invisible, ocupando sitio y
+    apareciendo en las búsquedas por firma de campos. Hacen falta las dos.
+    """
+    try:
+        grupo.removeChildNode(nodo)
+    except (RuntimeError, AttributeError):
+        pass
+    try:
+        QgsProject.instance().removeMapLayer(capa.id())
+    except (RuntimeError, AttributeError):
+        pass
+
+
+def _anadir_flechas(grupo, capa_tramos: Optional[QgsVectorLayer]) -> bool:
+    """La capa de flechas encima de todo el grupo.
+
+    Si no se pasa la capa de tramos de diseño se busca una vista de líneas que ya
+    esté en el grupo: sirve igual, porque todas leen la misma tabla.
+    """
+    base = capa_tramos
+    if base is None:
+        for nodo in grupo.findLayers():
+            capa = nodo.layer()
+            if capa is not None and etiquetas_mod.es_de_lineas(capa):
+                base = capa
+                break
+    if base is None:
+        return False
+    capa = _duplicar(base, FLECHAS.titulo)
+    if capa is None or not capa.isValid():
+        return False
+    try:
+        capa.setSubsetString(FLECHAS.filtro)
+    except (RuntimeError, AttributeError):
+        pass
+    if not _aplicar_estilo(capa, FLECHAS.estilo):
+        return False
+    try:
+        capa.setAbstract(FLECHAS.ayuda)
+    except (RuntimeError, AttributeError):
+        pass
+    QgsProject.instance().addMapLayer(capa, False)
+    nodo = grupo.insertLayer(0, capa)
+    if nodo is not None:
+        nodo.setItemVisibilityChecked(True)
+    return True
 
 
 def _encendidas_actuales(nombre: str) -> dict:

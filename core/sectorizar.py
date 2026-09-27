@@ -173,44 +173,15 @@ def angulo_de(a: Punto, b: Punto) -> float:
 
 #: Salto del ajuste angular, en grados. Quince cubre los ángulos redondos
 #: —0, 15, 30, 45, 90— sin obligar a apuntar al grado.
-PASO_ANGULO = 15.0
+PASO_ANGULO = geo.PASO_AZIMUT
 
-
-def azimut_de(a: Punto, b: Punto) -> float:
-    """Azimut de la línea en grados, desde el norte y en sentido horario.
-
-    El ángulo interno se mide desde el eje X como en trigonometría, pero quien
-    trabaja en campo lee azimutes: la calle de palmas «va a 37°» y no «a 53°
-    desde el este». Se convierte aquí para que el usuario vea lo que reconoce.
-    """
-    grados = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
-    return (90.0 - grados) % 360.0
-
-
-def angulo_desde_azimut(azimut: float) -> float:
-    """La vuelta: de azimut en grados al ángulo interno en radianes.
-
-    Normalizado al intervalo (-pi, pi], que es el que devuelve `atan2` y por
-    tanto `angulo_de`. Sin normalizar, un azimut de 272° daba -3.17 rad y
-    `angulo_de` sobre el mismo trazo daba 3.11: la misma dirección con dos
-    números distintos. El seno y el coseno no lo notan, pero cualquier
-    comparación de ángulos sí, y esas aparecen cuando menos se espera.
-    """
-    ang = math.radians(90.0 - azimut) % (2 * math.pi)
-    return ang - 2 * math.pi if ang > math.pi else ang
-
-
-def ajustar_azimut(azimut: float, paso: float = PASO_ANGULO) -> float:
-    """El múltiplo de `paso` más cercano. Con paso 0 no se toca nada."""
-    if paso <= 0:
-        return azimut % 360.0
-    return (round(azimut / paso) * paso) % 360.0
-
-
-def punto_con_azimut(origen: Punto, azimut: float, distancia: float) -> Punto:
-    """El punto a esa distancia y ese azimut. Conserva el largo del trazo."""
-    ang = angulo_desde_azimut(azimut)
-    return (origen[0] + distancia * math.cos(ang), origen[1] + distancia * math.sin(ang))
+# Las cuentas de azimut viven en `core.geometria` desde que el dibujo con
+# longitud fija empezó a necesitar las mismas. Aquí se conservan los nombres con
+# los que se usan en la sectorización, que es donde nacieron.
+azimut_de = geo.azimut_norte
+angulo_desde_azimut = geo.angulo_desde_azimut
+ajustar_azimut = geo.ajustar_azimut
+punto_con_azimut = geo.punto_con_azimut
 
 
 def linea_con_azimut(coords: Sequence[Punto], azimut: float) -> List[Punto]:

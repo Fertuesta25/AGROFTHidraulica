@@ -84,14 +84,27 @@ ICONOS = {
       <circle cx="20" cy="6.5" r="1.6" fill="{VERDE}" stroke="none"/>
       <circle cx="8" cy="20.5" r="1.6" fill="{VERDE}" stroke="none"/>
     """,
-    # el lindero, y la rejilla que lo parte: dos cortes en cada sentido, y la
-    # línea gruesa es la de referencia que dibuja el usuario
+    # el lindero y la rejilla que lo parte: dos cortes en cada sentido.
+    #
+    # Llevaba encima la línea de referencia, en diagonal y en naranja, porque
+    # es el gesto con el que se usa la herramienta. En un icono de 24 píxeles
+    # esa diagonal no se leía como una línea de referencia: se leía como la
+    # barra de «prohibido», que es justo lo contrario de un botón que sirve.
     "sectorizar": f"""
       <path d="M3.5 5.5h17v13h-17z" stroke="{VERDE}"
             fill="{VERDE}" fill-opacity=".14"/>
       <path d="M9.2 5.5v13M14.8 5.5v13" stroke="{VERDE}" stroke-opacity=".75"/>
       <path d="M3.5 12h17" stroke="{VERDE}" stroke-opacity=".75"/>
-      <path d="M1.5 15.5 22.5 8" stroke="{NARANJA}" stroke-width="2"/>
+    """,
+    # el lindero, las líneas de siembra paralelas y las plantas sobre ellas
+    "siembra": f"""
+      <path d="M3 5.5h18v13H3z" stroke="{GRIS}" fill="{VERDE}" fill-opacity=".10"/>
+      <path d="M3 9.2h18M3 14.8h18" stroke="{VERDE}" stroke-opacity=".8"/>
+      <circle cx="7" cy="9.2" r="1.6" fill="{VERDE}" stroke="none"/>
+      <circle cx="13" cy="9.2" r="1.6" fill="{VERDE}" stroke="none"/>
+      <circle cx="19" cy="9.2" r="1.6" fill="{VERDE}" stroke="none"/>
+      <circle cx="10" cy="14.8" r="1.6" fill="{VERDE}" stroke="none"/>
+      <circle cx="16" cy="14.8" r="1.6" fill="{VERDE}" stroke="none"/>
     """,
     "lateral": f"""
       <path d="M2 8h20" stroke="{AZUL}" stroke-width="2.4"/>
@@ -201,6 +214,15 @@ ICONOS = {
       <path d="M3.5 12 12 16.2 20.5 12" stroke="{GRIS}" stroke-opacity=".7"/>
       <path d="M16 16.5l5.5 5.5M21.5 16.5L16 22" stroke="{ROJO}" stroke-width="2.4"/>
     """,
+    # una tubería con su número encima y la flecha del sentido dentro
+    "etiquetas": f"""
+      <path d="M2.5 15.5h19" stroke="{AZUL}" stroke-width="2.6"/>
+      <path d="M12.5 13.2 15.4 15.5 12.5 17.8z" stroke="{NARANJA}"
+            fill="{NARANJA}" fill-opacity=".9"/>
+      <rect x="3" y="4" width="11.5" height="7" rx="1.6" stroke="{GRIS}"
+            fill="#fff"/>
+      <path d="M5.5 7.5h6.5" stroke="{VERDE}" stroke-width="2.2"/>
+    """,
     # --- análisis ---------------------------------------------------------
     "verificar": f"""
       <circle cx="10.5" cy="10.5" r="6.5" stroke="{AZUL}" fill="{AZUL}" fill-opacity=".1"/>
@@ -246,6 +268,22 @@ ICONOS = {
       <path d="M3 11 6 8l3 3" stroke="{AZUL_OSCURO}" stroke-width="2.4"/>
       <path d="M3 21h18" stroke="{GRIS}"/>
       <path d="M13 17V7M20 17V7M13 12h7" stroke="{MORADO}" stroke-width="2.2"/>
+    """,
+    "ariete": f"""
+      <path d="M2 20h20" stroke="{GRIS}"/>
+      <path d="M2 15h4l2.2-10 2.6 14 2.2-9 1.8 5H22" stroke="{ROJO}" stroke-width="2.2"/>
+    """,
+    "metrado": f"""
+      <rect x="4" y="3.5" width="16" height="18" rx="2" stroke="{GRIS}"/>
+      <path d="M9 3.5V2.5h6v1" stroke="{GRIS}"/>
+      <path d="M7.5 9h9M7.5 13h9M7.5 17h5" stroke="{AZUL}"/>
+    """,
+    "memoria": f"""
+      <path d="M6 3h8l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"
+            stroke="{GRIS}"/>
+      <path d="M14 3v5h5" stroke="{GRIS}"/>
+      <path d="M8 11h5M8 14h8" stroke="{AZUL}"/>
+      <path d="M8 19l2.5-2.5 2 1.5 3.5-3.5" stroke="{VERDE}" stroke-width="2.2"/>
     """,
     "inp": f"""
       <path d="M6 3h8l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"
@@ -444,6 +482,7 @@ TARJETA_POR_ICONO = {
     # dibujo, sueltas en la barra
     "sector": VERDE_DIBUJO,
     "sectorizar": VERDE_DIBUJO,
+    "siembra": VERDE_DIBUJO,
     "lateral": VERDE_DIBUJO,
     "portalateral": VERDE_DIBUJO,
     "tuberia": VERDE_DIBUJO,
@@ -468,9 +507,13 @@ TARJETA_POR_ICONO = {
     "perfil": MORADO_ANALISIS,
     "adt": MORADO_ANALISIS,
     "inp": MORADO_ANALISIS,
+    "ariete": MORADO_ANALISIS,
+    "metrado": MORADO_ANALISIS,
+    "memoria": MORADO_ANALISIS,
     "resultados": MORADO_ANALISIS,
     "resultados_off": MORADO_ANALISIS,
     "turnos": MORADO_ANALISIS,
+    "etiquetas": MORADO_ANALISIS,
 }
 
 

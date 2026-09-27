@@ -1,0 +1,57 @@
+"""Lo que comparten las acciones: el paso de deshacer y dos ayudas de texto."""
+
+from __future__ import annotations
+
+import functools
+
+from qgis.PyQt.QtWidgets import QMessageBox
+
+from ..gis import deshacer as deshacer_mod
+
+
+def _confirmar(padre, titulo: str, texto: str) -> bool:
+    """Pregunta sí/no. En Qt6 el enumerado se mudó dentro de StandardButton."""
+    si = getattr(QMessageBox, "Yes", None)
+    if si is None:
+        si = QMessageBox.StandardButton.Yes
+    return QMessageBox.question(padre, titulo, texto) == si
+
+
+def paso_deshacible(titulo: str):
+    """Hace de la acción un solo Ctrl+Z, toque las capas que toque.
+
+    Ver `gis.deshacer`: las capas entran en edición solo si la acción llega a
+    escribir, así que cancelar a medio camino no deja rastro.
+    """
+
+    def decorador(metodo):
+        @functools.wraps(metodo)
+        def envuelto(self, *args, **kwargs):
+            with deshacer_mod.paso(titulo, getattr(self, "_enlace_deshacer", None)):
+                return metodo(self, *args, **kwargs)
+
+        return envuelto
+
+    return decorador
+
+
+def _tabla_telescopica(informe) -> str:
+    filas = [
+        "<h3>Portalateral telescópico</h3>",
+        f"<p>hf = {informe.hf_total:.2f} m + desnivel {informe.dz_total:.2f} m = "
+        f"<b>{informe.dh_total:.2f} m</b> de {informe.dh_admisible:.2f} m admisibles</p>",
+        "<table border='1' cellspacing='0' cellpadding='3'>",
+        "<tr><th>Tramo</th><th>L (m)</th><th>Q (L/s)</th><th>Diámetro</th>"
+        "<th>v (m/s)</th><th>hf (m)</th><th>hf acum.</th></tr>",
+    ]
+    for f in informe.tabla():
+        filas.append(
+            f"<tr><td>{f['tramo']}</td><td>{f['longitud']:.1f}</td>"
+            f"<td>{f['caudal_ls']:.2f}</td><td>{f['diametro']}</td>"
+            f"<td>{f['v']:.2f}</td><td>{f['hf']:.3f}</td><td>{f['hf_acum']:.3f}</td></tr>"
+        )
+    filas.append("</table>")
+    if informe.costo:
+        filas.append(f"<p>Costo de tubería: <b>{informe.costo:,.2f}</b></p>")
+    return "".join(filas)
+

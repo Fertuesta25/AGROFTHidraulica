@@ -13,7 +13,7 @@ Las conversiones a L/h, L/s y m3/h están al final del módulo.
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import List, Literal, Optional
 
 G = 9.80665           # m/s2 — la gravedad de TODO el plugin, no solo de aquí
 RHO = 1000.0          # kg/m3, agua a temperatura de riego
@@ -132,14 +132,111 @@ def hf_local(q_m3s: float, d_m: float, k_total: float) -> float:
     return k_total * carga_velocidad(q_m3s, d_m)
 
 
-def hf_conexion_emisor(q_m3s: float, d_m: float, tipo: str = "on_line") -> float:
-    """Pérdida por la conexión del emisor al lateral, expresada como longitud
-    equivalente (Montalvo). Devuelve la pérdida en m para el tramo.
+#: Longitud equivalente, en metros de tubería, que añade la conexión de un
+#: emisor al lateral (Montalvo). Es lo que estorba el emisor dentro del tubo.
+#:
+#: A separaciones grandes es un detalle; a las de una cinta manda sobre todo lo
+#: demás. Con emisores cada 10 cm y 0.10 m equivalentes por emisor, el lateral
+#: se comporta como si midiera el DOBLE.
+LE_CONEXION_EMISOR = {
+    "on_line": 0.23,     # inserción exterior
+    "in_line": 0.10,     # integrado en línea
+    "grande": 0.35,      # emisor de gran caudal o con portagoma
+}
+LE_CONEXION_POR_DEFECTO = 0.23
 
-    tipo: "on_line" (inserción exterior), "in_line" (integrado), "grande".
+
+def longitud_equivalente_emisor(
+    tipo: str = "on_line", le_m: Optional[float] = None
+) -> float:
+    """Metros equivalentes de un emisor. `le_m` manda: es el dato del fabricante."""
+    if le_m is not None and le_m > 0:
+        return float(le_m)
+    return LE_CONEXION_EMISOR.get(tipo, LE_CONEXION_POR_DEFECTO)
+
+
+def hf_conexion_emisor(
+    q_m3s: float,
+    d_m: float,
+    tipo: str = "on_line",
+    metodo: MetodoPerdida = "HW",
+    c_hw: float = 150.0,
+    rug_mm: float = 0.0015,
+    le_m: Optional[float] = None,
+) -> float:
+    """Pérdida de la conexión del emisor, como longitud equivalente de tubería.
+
+    Se calcula CON EL MISMO MÉTODO que el resto del lateral. Hasta la 0.17.3 iba
+    siempre con Hazen-Williams aunque el proyecto estuviera en Darcy-Weisbach:
+    en una cinta de 16 mm con emisores cada 10 cm eso daba 6.92 m donde
+    Darcy-Weisbach da 7.67, un 10 % de menos, y sobre todo mezclaba dos leyes de
+    fricción dentro de un mismo número, que no se sostiene.
     """
-    le = {"on_line": 0.23, "in_line": 0.10, "grande": 0.35}.get(tipo, 0.23)
-    return hf_hazen_williams(q_m3s, le, d_m)
+    largo = longitud_equivalente_emisor(tipo, le_m)
+    return hf(q_m3s, largo, d_m, metodo, c_hw, rug_mm)
+
+
+# ---------------------------------------------------------------------------
+# Hasta dónde vale Hazen-Williams
+# ---------------------------------------------------------------------------
+#
+# Hazen-Williams se ajustó con agua en tuberías de abastecimiento: régimen
+# turbulento y diámetros de conducción. En un lateral de riego el Reynolds cae
+# tanto que la fórmula se separa de Darcy-Weisbach, y lo hace POR DEBAJO: da
+# menos pérdida de la real, que es el lado peligroso. Medido sobre una cinta de
+# 13.8 mm interiores, frente a Darcy-Weisbach con Swamee-Jain:
+#
+#     Re 51 000 -> 1.00      Re  7 700 -> 0.83
+#     Re 25 500 -> 0.95      Re  3 800 -> 0.78
+#     Re 13 900 -> 0.89      Re    500 -> 0.33   (laminar)
+
+#: Por debajo de este Reynolds, Hazen-Williams deja de ser de fiar.
+RE_MIN_HW = 10_000.0
+
+#: Y por debajo de este diámetro está fuera de su calibración original.
+DIAMETRO_MIN_HW_MM = 50.0
+
+#: Desvío que se tolera antes de avisar: 10 % de la pérdida.
+DESVIO_MAX_HW = 0.10
+
+
+def reynolds(q_m3s: float, d_m: float, nu: float = NU_AGUA_20C) -> float:
+    """Número de Reynolds del flujo en la tubería."""
+    if d_m <= 0 or nu <= 0:
+        return 0.0
+    return velocidad(q_m3s, d_m) * d_m / nu
+
+
+def desvio_hazen_williams(
+    q_m3s: float, d_m: float, c_hw: float = 150.0, rug_mm: float = 0.0015
+) -> float:
+    """Cuánto se separa Hazen-Williams de Darcy-Weisbach, en tanto por uno.
+
+    Positivo = Hazen-Williams da MÁS pérdida (conservador); negativo = da menos,
+    que es el caso de los laterales y el que hay que avisar. No depende de la
+    longitud: las dos fórmulas son lineales en L.
+    """
+    dw = hf_darcy_weisbach(q_m3s, 1.0, d_m, rug_mm)
+    if dw <= 0:
+        return 0.0
+    return hf_hazen_williams(q_m3s, 1.0, d_m, c_hw) / dw - 1.0
+
+
+def motivos_fuera_de_rango_hw(q_m3s: float, d_m: float) -> List[str]:
+    """Por qué Hazen-Williams no aplica aquí. Lista vacía si sí aplica."""
+    motivos: List[str] = []
+    re = reynolds(q_m3s, d_m)
+    if 0 < re < RE_MIN_HW:
+        motivos.append(
+            f"Reynolds {re:,.0f}".replace(",", " ")
+            + f", por debajo de {RE_MIN_HW:,.0f}".replace(",", " ")
+        )
+    if 0 < d_m * 1000.0 < DIAMETRO_MIN_HW_MM:
+        motivos.append(
+            f"diámetro interior {d_m * 1000.0:.1f} mm, por debajo de "
+            f"{DIAMETRO_MIN_HW_MM:g} mm"
+        )
+    return motivos
 
 
 # ---------------------------------------------------------------------------

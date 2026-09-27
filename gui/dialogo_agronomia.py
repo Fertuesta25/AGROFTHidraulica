@@ -74,13 +74,17 @@ class DialogoAgronomia(QDialog):
     """Diseño agronómico completo, con el resultado listo para dibujar."""
 
     def __init__(self, padre, catalogo_emisores=None, latitud=-6.5, altitud=200.0,
-                 area_ha=1.0):
+                 area_ha=1.0, datos=None, clima=None):
         super().__init__(padre)
         self.setWindowTitle("Diseño agronómico")
         self.setMinimumSize(1020, 620)
         self.catalogo = catalogo_emisores
         self.resultado: Optional[ag.ResultadoAgronomico] = None
         self._silencio = True
+        #: plantas/ha contadas sobre el plano. Se conserva mientras el marco sea
+        #: el que se dibujó; en cuanto alguien lo cambia a mano deja de valer,
+        #: porque la cuenta ya no corresponde a lo que hay en el suelo.
+        self._densidad_real = max(0.0, float(getattr(datos, "densidad_real", 0.0) or 0.0))
 
         raiz = QVBoxLayout(self)
         divisor = QSplitter(qt("Horizontal"))
@@ -110,8 +114,13 @@ class DialogoAgronomia(QDialog):
         fila.addWidget(botones)
         raiz.addLayout(fila)
 
-        self._silencio = False
         self._rehacer_tabla()
+        self._silencio = True          # _rehacer_tabla lo suelta al terminar
+        if clima:
+            self.cargar_clima(clima)
+        if datos is not None:
+            self.cargar(datos)
+        self._silencio = False
         self.recalcular()
 
     # ------------------------------------------------------------------
@@ -348,11 +357,14 @@ class DialogoAgronomia(QDialog):
         v.addStretch(1)
 
         for widget in (
-            self.spn_sp, self.spn_sf, self.spn_sombra, self.spn_kl,
+            self.spn_sombra, self.spn_kl,
             self.spn_ce_agua, self.spn_ce_suelo, self.spn_ea, self.spn_cu,
             self.spn_cc, self.spn_pmp, self.spn_prof, self.spn_agot, self.spn_infil,
         ):
             widget.valueChanged.connect(self.recalcular)
+        # el marco tiene su propio enganche: cambiarlo invalida la cuenta del plano
+        self.spn_sp.valueChanged.connect(self._al_cambiar_marco)
+        self.spn_sf.valueChanged.connect(self._al_cambiar_marco)
         self.cmb_kl.currentIndexChanged.connect(self.recalcular)
         self.cmb_convenio.currentIndexChanged.connect(self.recalcular)
         return _desplazable(w)
@@ -493,6 +505,114 @@ class DialogoAgronomia(QDialog):
             mes.precipitacion = self._celda(i, "Lluvia (mm/mes)")
         return serie
 
+    # --- recordar lo tecleado -------------------------------------------
+
+    def estado_clima(self) -> dict:
+        """La pestaña del clima tal cual está, para volver a ponerla.
+
+        Los doce meses no caben en `DatosAgronomicos`, que solo guarda el mes
+        punta; y rellenar doce filas de lluvia para que se borren al cerrar la
+        ventana es de las cosas que hacen que un cálculo se haga una vez.
+        """
+        return {
+            "metodo": self._metodo(),
+            "latitud": self.spn_lat.value(),
+            "altitud": self.spn_alt.value(),
+            "lluvia_efectiva": self.chk_pe.isChecked(),
+            "celdas": self._leer_tabla_bruta(),
+        }
+
+    def cargar_clima(self, estado: dict) -> None:
+        """Repone la pestaña del clima desde `estado_clima`."""
+        if not isinstance(estado, dict):
+            return
+        previo, self._silencio = self._silencio, True
+        try:
+            indice = self.cmb_metodo.findData(estado.get("metodo"))
+            if indice >= 0:
+                self.cmb_metodo.setCurrentIndex(indice)
+            self._rehacer_tabla()
+            self._silencio = True
+            self.spn_lat.setValue(float(estado.get("latitud", self.spn_lat.value())))
+            self.spn_alt.setValue(float(estado.get("altitud", self.spn_alt.value())))
+            self.chk_pe.setChecked(bool(estado.get("lluvia_efectiva", True)))
+            celdas = estado.get("celdas") or {}
+            for c in range(self.tabla.columnCount()):
+                cabecera = self.tabla.horizontalHeaderItem(c)
+                if cabecera is None:
+                    continue
+                for fila in range(self.tabla.rowCount()):
+                    texto = celdas.get((fila, cabecera.text()))
+                    if texto is not None:
+                        self.tabla.setItem(fila, c, QTableWidgetItem(str(texto)))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+        finally:
+            self._silencio = previo
+
+    def cargar(self, datos: ag.DatosAgronomicos) -> None:
+        """Repone en la ventana lo que se tecleó la última vez.
+
+        El clima va aparte: aquí solo entra lo que `DatosAgronomicos` guarda.
+        """
+        previo, self._silencio = self._silencio, True
+        try:
+            indice = self.cmb_sistema.findData(datos.sistema.value)
+            if indice >= 0:
+                self.cmb_sistema.setCurrentIndex(indice)
+            self.txt_cultivo.setText(datos.cultivo or "")
+            for widget, valor in (
+                (self.spn_sp, datos.marco_plantas),
+                (self.spn_sf, datos.marco_filas),
+                (self.spn_sombra, datos.area_sombreada),
+                (self.spn_kl, datos.kl_manual),
+                (self.spn_ce_agua, datos.ce_agua),
+                (self.spn_ce_suelo, datos.ce_extracto_max),
+                (self.spn_ea, datos.eficiencia_aplicacion),
+                (self.spn_cu, datos.cu),
+                (self.spn_q, datos.q_emisor),
+                (self.spn_dm, datos.diametro_mojado),
+                (self.spn_objetivo, datos.objetivo_humedecido),
+                (self.spn_intervalo, datos.intervalo),
+                (self.spn_jornada, datos.jornada),
+                (self.spn_area, datos.area_total_ha),
+                (self.spn_sa, datos.marco_aspersores),
+                (self.spn_sl, datos.marco_lateral),
+                (self.spn_qa, datos.q_aspersor),
+                (self.spn_cambio, datos.tiempo_cambio),
+                (self.spn_cc, datos.suelo.capacidad_campo),
+                (self.spn_pmp, datos.suelo.punto_marchitez),
+                (self.spn_prof, datos.suelo.profundidad_raices),
+                (self.spn_agot, datos.suelo.agotamiento),
+                (self.spn_infil, datos.suelo.infiltracion_basica),
+            ):
+                widget.setValue(float(valor))
+            self.spn_n.setValue(int(datos.n_emisores))
+            for combo, valor in (
+                (self.cmb_kl, datos.metodo_kl),
+                (self.cmb_convenio, datos.convenio_eficiencia),
+                (self.cmb_referencia, datos.referencia_humedecido),
+            ):
+                indice = combo.findData(valor)
+                if indice >= 0:
+                    combo.setCurrentIndex(indice)
+            self._densidad_real = max(0.0, float(datos.densidad_real or 0.0))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+        finally:
+            self._silencio = previo
+        self._al_cambiar_sistema()
+
+    def _al_cambiar_marco(self, *_a):
+        """Tocar el marco a mano anula la cuenta del plano.
+
+        Las plantas contadas lo fueron con unas separaciones concretas. Si se
+        cambian, el número deja de describir el terreno y lo honrado es volver
+        a la densidad del marco hasta que se vuelva a sembrar.
+        """
+        self._densidad_real = 0.0
+        self.recalcular()
+
     def datos(self) -> ag.DatosAgronomicos:
         serie = self.serie_clima()
         descontar = self.chk_pe.isChecked()
@@ -526,6 +646,7 @@ class DialogoAgronomia(QDialog):
             cultivo=self.txt_cultivo.text().strip(),
             marco_plantas=self.spn_sp.value(),
             marco_filas=self.spn_sf.value(),
+            densidad_real=self._densidad_real,
             area_sombreada=self.spn_sombra.value(),
             metodo_kl=self.cmb_kl.currentData() or ag.PROMEDIO_CENTRAL,
             kl_manual=self.spn_kl.value(),
@@ -576,10 +697,16 @@ class DialogoAgronomia(QDialog):
             self._serie.resumen(getattr(self, "_kl", 1.0))
             + ("  ·  " + avisos[0] if avisos else "")
         )
-        self.lbl_marco.setText(
+        texto = (
             f"{datos.area_por_planta:.1f} m² por planta · "
             f"{datos.plantas_por_ha:.0f} plantas/ha"
         )
+        if self._densidad_real > 0:
+            texto += (
+                f" <b>contadas en el plano</b> (el marco daría "
+                f"{10000.0 / datos.area_por_planta:.0f})"
+            )
+        self.lbl_marco.setText(texto)
         tabla = ag.coeficientes_localizacion(datos.area_sombreada)
         partes = [
             f"{ag.FORMULAS_KL[c][0]}: <b>{v:.3f}</b>" for c, v in tabla.items()

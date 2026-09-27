@@ -202,13 +202,13 @@ TIPOS_TRAMO = [
 #: La consigna significa una cosa distinta en cada tipo, así que la unidad va
 #: en la propia etiqueta: es donde el usuario la está mirando al elegir.
 TIPOS_VALVULA = [
-    ("Reductora de presión — PRV (consigna en m.c.a.)", "PRV"),
-    ("Sostenedora de presión — PSV (m.c.a.)", "PSV"),
-    ("Rotura de carga — PBV (m)", "PBV"),
-    ("Limitadora de caudal — FCV (L/s)", "FCV"),
-    ("Estranguladora — TCV (coeficiente K)", "TCV"),
-    ("Propósito general — GPV (curva)", "GPV"),
-    ("De posición — PCV (% de apertura)", "PCV"),
+    ("PRV (Válvula Reductora de Presión) · consigna en m.c.a.", "PRV"),
+    ("PSV (Válvula de Mantenimiento de Presión) · m.c.a.", "PSV"),
+    ("FCV (Válvula de Control de Caudal) · L/s", "FCV"),
+    ("PBV (Válvula Rompedora de Presión) · m", "PBV"),
+    ("TCV (Válvula de Regulación por Estrangulamiento) · coeficiente K", "TCV"),
+    ("GPV (Válvula de Propósito General) · curva", "GPV"),
+    ("PCV (Válvula de Control Posicional) · % de apertura", "PCV"),
 ]
 
 # ---------------------------------------------------------------------------
