@@ -469,6 +469,37 @@ class AccionesDibujo:
         self._usar_herramienta(self.herramienta)
 
 
+    def _asegurar_campos_emisores(self) -> None:
+        """Añade `q_pct` y `estado_em` a un `red_nodos` anterior a la 0.22.
+
+        Como el desglose: sin ellos el cálculo funciona igual y solo falta la
+        capa «Estado de los emisores», así que se intenta, se avisa una vez y
+        se sigue.
+        """
+        campos = ("q_pct", "estado_em")
+        try:
+            faltan = [c for c in campos if self.capa_nodos.fields().indexOf(c) < 0]
+            if not faltan:
+                return
+            capas_mod.agregar_campos_faltantes(self.capa_nodos, "nodos")
+            siguen = [c for c in campos if self.capa_nodos.fields().indexOf(c) < 0]
+        except (AttributeError, RuntimeError):
+            return
+        if siguen:
+            self.panel.mensaje(
+                f"No se pudieron añadir a «{self.capa_nodos.name()}» los campos "
+                f"{', '.join(siguen)}: el cálculo funciona igual, pero no habrá mapa "
+                "del estado de los emisores.",
+                "aviso",
+            )
+            return
+        self.panel.mensaje(
+            f"Se añadieron a «{self.capa_nodos.name()}» los campos {', '.join(faltan)}: "
+            "desde la 0.22 cada emisor guarda qué parte de su caudal nominal entrega "
+            "y si trabaja dentro de su banda de presión.",
+            "aviso",
+        )
+
     def _asegurar_campos_desglose(self) -> None:
         """Añade `hf_c_m` y `hf_l_m` a un `red_tramos` anterior a la 0.9.0.
 

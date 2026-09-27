@@ -1667,7 +1667,7 @@ CAMPOS_NODOS = [
     "id", "tipo", "etiqueta", "subunidad", "cota", "emisor", "q_nom_lh",
     "p_req", "carga_fija",
     "niv_ini", "niv_min", "niv_max", "diam_tq", "vol_min",
-    "demanda_ls", "presion", "carga", "q_emit_lh",
+    "demanda_ls", "presion", "carga", "q_emit_lh", "q_pct", "estado_em",
 ]
 CAMPOS_TRAMOS = [
     "fid",

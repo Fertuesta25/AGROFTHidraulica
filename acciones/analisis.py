@@ -15,6 +15,7 @@ from qgis.PyQt.QtWidgets import QFileDialog
 from ..compat import vivo
 from ..core import adt as adt_mod
 from ..core import bomba as bomba_mod
+from ..core import comparar as comparar_mod
 from ..core import epanet as epanet_mod
 from ..core import inp as inp_mod
 from ..core import perfil as perfil_mod
@@ -530,12 +531,67 @@ class AccionesAnalisis:
         self._cerrar_analisis(red, etiqueta)
 
 
+    # ------------------------------------------------------------------
+    # DDA contra PDA
+    # ------------------------------------------------------------------
+
+    def comparar_modelos(self):
+        """La red en DDA y en PDA, con lo que deja de entregar por sector."""
+        info = epanet_mod.detectar_motor()
+        if not info.disponible:
+            self.panel.mensaje(
+                "Comparar DDA y PDA necesita EPANET: el solver interno ya calcula "
+                "siempre dependiente de la presión. " + info.detalle,
+                "error",
+            )
+            return
+        if self._tarea_calculo is not None:
+            self.panel.mensaje(
+                "Ya hay un cálculo con EPANET en curso: espere a que termine.", "aviso"
+            )
+            return
+        self._guardar_ediciones_pendientes("antes de comparar")
+        red = self._construir_red()
+        if red is None:
+            return
+        _tramos, sector_nodo = self._sectores_de_capas()
+        trabajo = functools.partial(
+            comparar_mod.comparar, red, epanet_mod.simular, sector_nodo
+        )
+        aviso = f"Calculando {len(red.nodos)} nodos dos veces, en DDA y en PDA…"
+        descripcion = "AGROFT Hidráulica: DDA contra PDA"
+        if tareas_mod.hay_gestor():
+            self.panel.mensaje(aviso + " Corre en segundo plano.", "info")
+            self._tarea_calculo = tareas_mod.lanzar(
+                descripcion, trabajo, self._al_terminar_comparacion
+            )
+        else:
+            with self._espera(aviso):
+                tareas_mod.lanzar(descripcion, trabajo, self._al_terminar_comparacion)
+
+    def _al_terminar_comparacion(self, resultado, error=None):
+        self._tarea_calculo = None
+        if self._descargado or not vivo(self.panel):
+            return
+        if error is not None:
+            self.panel.mensaje(f"La comparación se interrumpió: {error}", "error")
+            return
+        if not resultado.ok:
+            self.panel.mensajes(resultado.mensajes, "error")
+            return
+        self._comparacion = resultado
+        self.panel.mostrar_resumen(
+            "<h3>DDA contra PDA</h3>" + comparar_mod.tabla_html(resultado)
+        )
+        self.panel.mensajes(resultado.mensajes, "ok" if resultado.holgada else "aviso")
+
     def _cerrar_analisis(self, red, etiqueta: str):
         """Avisos, resultados en las capas y resumen: igual para los dos motores."""
         self._avisar_gradiente(red)
         self._avisar_valvulas(red)
         self._avisar_presiones(red)
         self._asegurar_campos_desglose()
+        self._asegurar_campos_emisores()
         with self._espera("Escribiendo resultados en las capas…"):
             res_mod.volcar_resultados(self.capa_nodos, self.capa_tramos, red)
         # las capas de diseño conservan su simbología —diámetros y tipos de

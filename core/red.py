@@ -352,6 +352,9 @@ class ParametrosProyecto:
     h_valvulas_cabezal: float = 2.0
     h_medidor: float = 1.0
     margen_seguridad: float = 5.0         # m.c.a.
+    # uniformidad de emisión de Keller y Karmeli: cuántos emisores mojan cada
+    # planta. 1 es el caso más exigente; el diseño agronómico lo actualiza
+    emisores_por_planta: int = 1
     crs_epsg: int = 32718                 # UTM 18S por defecto (Perú)
 
 

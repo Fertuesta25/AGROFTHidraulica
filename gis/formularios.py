@@ -90,6 +90,8 @@ ALIAS_NODOS: Dict[str, str] = {
     "presion": "Presión calculada",
     "carga": "Carga calculada",
     "q_emit_lh": "Caudal emitido",
+    "q_pct": "Caudal sobre el nominal",
+    "estado_em": "Estado del emisor",
 }
 
 ALIAS_TRAMOS: Dict[str, str] = {
@@ -149,6 +151,7 @@ RANGOS_NODOS = {
     "presion": ("m.c.a.", 2, -1e4, 1e4),
     "carga": ("m.s.n.m.", 3, -1e4, 1e4),
     "q_emit_lh": ("L/h", 3, 0.0, 1e7),
+    "q_pct": ("%", 1, 0.0, 1000.0),
 }
 
 RANGOS_TRAMOS = {
@@ -276,7 +279,8 @@ PESTANAS_NODOS = [
         "Resultados",
         hijos=[
             Contenedor(tipo="fila", campos=["presion", "carga"]),
-            Contenedor(tipo="fila", campos=["q_emit_lh"]),
+            Contenedor(tipo="fila", campos=["q_emit_lh", "q_pct"]),
+            Contenedor(tipo="fila", campos=["estado_em"]),
         ],
     ),
 ]
@@ -340,7 +344,7 @@ PESTANAS_SECTORES = [
 ]
 
 SOLO_LECTURA = {
-    "nodos": ("presion", "carga", "q_emit_lh"),
+    "nodos": ("presion", "carga", "q_emit_lh", "q_pct", "estado_em"),
     "tramos": ("q_ls", "v_ms", "hf_m", "hf_c_m", "hf_l_m", "j_mkm"),
     "sectores": ("area_ha",),
 }

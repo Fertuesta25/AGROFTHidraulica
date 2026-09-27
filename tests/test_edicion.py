@@ -1344,5 +1344,38 @@ class TestFormularioConstruido(unittest.TestCase):
         self.assertEqual(avisos, [])
 
 
+class TestEstadoDeLosEmisoresEnLaCapa(unittest.TestCase):
+    """`volcar_resultados` escribe q_pct y estado_em, y salta si no existen."""
+
+    def test_se_escriben_los_dos_campos(self):
+        from agroft_hidraulica.core import solver as solver_mod
+        from agroft_hidraulica.gis import resultados as res_mod
+
+        nodos, tramos = lateral(n=4)
+        red = red_de(nodos, tramos)
+        solver_mod.resolver(red)
+        res_mod.volcar_resultados(nodos, tramos, red)
+        emisores = [f for f in nodos.getFeatures() if f["tipo"] == "emisor"]
+        self.assertTrue(emisores)
+        for f in emisores:
+            self.assertIn(f["estado_em"], ("bajo mínimo", "en rango", "sobre máximo"))
+            self.assertIsNotNone(f["q_pct"])
+        fuente = [f for f in nodos.getFeatures() if f["id"] == "F1"][0]
+        self.assertIsNone(fuente["estado_em"])
+
+    def test_una_capa_vieja_sin_los_campos_no_revienta(self):
+        from agroft_hidraulica.core import solver as solver_mod
+        from agroft_hidraulica.gis import resultados as res_mod
+
+        nodos, tramos = lateral(n=2)
+        nodos.campos = type(nodos.campos)(
+            [c for c in nodos.campos.names() if c not in ("q_pct", "estado_em")]
+        )
+        red = red_de(nodos, tramos)
+        solver_mod.resolver(red)
+        res_mod.volcar_resultados(nodos, tramos, red)
+        self.assertIsNotNone([f for f in nodos.getFeatures() if f["id"] == "E1"][0]["presion"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

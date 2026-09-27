@@ -290,6 +290,14 @@ ACCIONES: List[Accion] = [
         grupo="analisis",
     ),
     Accion(
+        "comparar",
+        "Comparar DDA y PDA",
+        "comparar",
+        "Calcula la red por demanda y dependiente de la presión, y dice por "
+        "sector cuánto caudal deja de entregar cuando la presión no alcanza.",
+        grupo="analisis",
+    ),
+    Accion(
         "turnos",
         "Turnos de riego por sectores…",
         "turnos",

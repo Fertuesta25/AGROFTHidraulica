@@ -215,6 +215,7 @@ class AccionesInformes:
             plan_turnos=self.plan_turnos,
             resultados_turnos=getattr(self, "resultados_turnos", None) or (),
             tiempo_cierre=self._tiempo_cierre(),
+            comparacion=getattr(self, "_comparacion", None),
             metrado=self._calcular_metrado(red, getattr(self, "_desperdicio_metrado", 0.0)),
             avisos=avisos,
         )

@@ -234,6 +234,9 @@ class TestAlgoritmos(unittest.TestCase):
         presiones = [f.attributes()[i] for f in nodos.features]
         self.assertTrue(all(p is not None for p in presiones))
         self.assertIn("p_parada", nodos.campos.names(), "campo añadido a la salida")
+        ie = nodos.campos.names().index("estado_em")
+        estados = {f.attributes()[ie] for f in nodos.features}
+        self.assertIn("en rango", estados)
         tramos = a.sumideros["SALIDA_TRAMOS"]
         iv = tramos.campos.names().index("v_ms")
         self.assertTrue(all(f.attributes()[iv] for f in tramos.features))

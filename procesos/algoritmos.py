@@ -255,8 +255,9 @@ class CalcularRed(_Base):
     ICONO = "epanet"
     AYUDA = (
         "Resuelve la red con EPANET o con el solver interno y devuelve dos capas "
-        "nuevas con los resultados: presión, carga y caudal emitido en los nodos "
-        "(y la presión con la red parada y la bomba en cierre), y caudal, "
+        "nuevas con los resultados: presión, carga y caudal emitido en los nodos, "
+        "el porcentaje del caudal nominal y el estado de cada emisor frente a su "
+        "banda de presión (y la presión con la red parada y la bomba en cierre), y caudal, "
         "velocidad, pérdida y gradiente en los tramos. Las capas de entrada no "
         "se modifican."
     )

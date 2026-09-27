@@ -2,6 +2,10 @@
 
 Las entradas más recientes también van en `metadata.txt`, que es lo que muestra el gestor de complementos de QGIS.
 
+## 0.22.0
+
+COMO TRABAJA CADA EMISOR. ESTADO EN EL MAPA: cada emisor guarda el porcentaje de su caudal nominal que entrega (q_pct) y su estado frente a su banda de presion (estado_em: bajo minimo, en rango, sobre maximo); la capa Estado de los emisores los pinta en rojo, naranja o verde y reemplaza a la de emisores por debajo de su presion, que solo miraba un lado. SOBRE EL MAXIMO: aviso tras cada calculo cuando un emisor pasa de su presion maxima, con el peor caso y los afectados. UNIFORMIDAD DE EMISION: la de Keller y Karmeli, con el CV de fabricacion del catalogo y los emisores por planta del diseno agronomico, para goteros y microaspersores; con autocompensantes es la que dice algo, porque el CU hidraulico sale 100 %. COMPARAR DDA Y PDA: la misma red por demanda y dependiente de la presion, con el caudal que falta por sector; en segundo plano y en la memoria de calculo. 1409 pruebas.
+
 ## 0.21.1
 
 LAS VALVULAS CON LOS NOMBRES DE EPANET-JS. La lista de tipos de valvula, el formulario de atributos, el metrado y los avisos usan ahora la traduccion al castellano de epanet-js, con la sigla de EPANET delante: PRV (Valvula Reductora de Presion), PSV (Valvula de Mantenimiento de Presion), FCV (Valvula de Control de Caudal), PBV (Valvula Rompedora de Presion), TCV (Valvula de Regulacion por Estrangulamiento), GPV (Valvula de Proposito General) y PCV (Valvula de Control Posicional). Van en el orden en que las presenta EPANET, no en el orden interno del plugin. Quien pase de epanet-js a QGIS encuentra los mismos nombres. 1383 pruebas.

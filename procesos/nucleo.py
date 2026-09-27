@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..core import ariete as ariete_mod
+from ..core import emisores as emisores_mod
 from ..core import epanet as epanet_mod
 from ..core import presiones as pres_mod
 from ..core import solver as solver_mod
@@ -82,7 +83,7 @@ def dimensionar(red: Red) -> List[str]:
 #: (nombre, tipo) de los campos que añade cada salida. Los tipos son los de
 #: `compat.crear_campo`: "double", "int", "string".
 CAMPOS_NODOS = [("presion", "double"), ("carga", "double"), ("q_emit_lh", "double"),
-                ("p_parada", "double")]
+                ("q_pct", "double"), ("estado_em", "str"), ("p_parada", "double")]
 CAMPOS_TRAMOS = [("q_ls", "double"), ("v_ms", "double"), ("hf_m", "double"),
                  ("hf_c_m", "double"), ("hf_l_m", "double"), ("j_mkm", "double")]
 CAMPOS_DIAMETROS = [("material", "str"), ("clase", "str"), ("nominal", "str"),
@@ -103,6 +104,8 @@ def valores_nodos(red: Red) -> Dict[str, Dict[str, object]]:
             "presion": _r(n.presion),
             "carga": _r(n.carga),
             "q_emit_lh": _r(n.caudal_emitido_lh) if n.caudal_emitido_m3s is not None else None,
+            "q_pct": _r(emisores_mod.pct_nominal(n), 1),
+            "estado_em": emisores_mod.estado(n),
             "p_parada": _r(estatica.get(nid)),
         }
         for nid, n in red.nodos.items()

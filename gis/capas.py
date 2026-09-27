@@ -76,6 +76,10 @@ CAMPOS_NODOS: List[Tuple[str, str, int, int]] = [
     ("presion", "double", 12, 2),
     ("carga", "double", 12, 3),
     ("q_emit_lh", "double", 12, 3),
+    # cómo trabaja el emisor: % de su caudal nominal y su estado frente a la
+    # banda de presión (bajo mínimo, en rango, sobre máximo)
+    ("q_pct", "double", 8, 1),
+    ("estado_em", "str", 16, 0),
 ]
 
 CAMPOS_TRAMOS: List[Tuple[str, str, int, int]] = [
@@ -716,7 +720,7 @@ def _es_vista_derivada(capa) -> bool:
     Las vistas del grupo «Resultados» apuntan al MISMO GeoPackage y tienen los
     MISMOS campos que `red_nodos` y `red_tramos` —esa es su gracia: no duplican
     ni un dato—, así que una búsqueda por firma de campos las confunde con la
-    capa de diseño. Y una de ellas, «Emisores por debajo de su presión mínima»,
+    capa de diseño. Y una de ellas, «Estado de los emisores»,
     lleva además un filtro: si el plugin se queda con ella creyendo que es
     `red_nodos`, ve la red que deja pasar el filtro —a menudo ninguna—, y a
     partir de ahí no hay fuente, no hay ruta y ninguna herramienta responde.

@@ -47,6 +47,9 @@ class ResultadoSolver:
     emisores_totales: int = 0
     presion_min_requerida: float = 0.0
     uniformidad_impuesta: bool = False
+    emisores_sobre_maximo: int = 0
+    #: uniformidad de emisión de Keller y Karmeli (core.emisores.Uniformidad)
+    uniformidad_emision: object = None
 
 
 def calcular_metricas(red: Red, res: "ResultadoSolver" = None) -> "ResultadoSolver":
@@ -94,6 +97,17 @@ def calcular_metricas(red: Red, res: "ResultadoSolver" = None) -> "ResultadoSolv
     res.emisores_totales = len(emisores)
     if emisores:
         res.presion_min_requerida = max(n.emisor.p_min_mca for n in emisores)
+
+    from . import emisores as emisores_mod
+
+    estados = emisores_mod.resumir(red)
+    res.emisores_sobre_maximo = estados.cuenta[emisores_mod.SOBRE]
+    aviso = emisores_mod.mensaje_sobre_maximo(estados)
+    if aviso and aviso not in res.mensajes:
+        res.mensajes.append(aviso)
+    res.uniformidad_emision = emisores_mod.uniformidad_emision(
+        red, getattr(red.parametros, "emisores_por_planta", 1)
+    )
 
     bajos = [
         n for n in emisores if n.presion is not None and n.presion < n.emisor.p_min_mca

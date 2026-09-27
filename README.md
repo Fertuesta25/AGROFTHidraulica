@@ -4,10 +4,10 @@ Plugin de QGIS para el diseño hidráulico de redes de riego presurizado:
 laterales con emisores, portalaterales de uno o varios diámetros, análisis con
 EPANET, cálculo de la ADT y dimensionamiento de tuberías.
 
-Versión 0.21.1 — esqueleto funcional. Compatible con QGIS 3.28+ (PyQt5) y QGIS
-4.x (PyQt6). El núcleo de cálculo está probado (1 383 pruebas: 305 de la
-interfaz, la barra, los iconos, los símbolos y el ciclo de vida, 153 del núcleo y
-el catálogo, 108 de las ediciones masivas, los formularios y las tablas de
+Versión 0.22.0 — esqueleto funcional. Compatible con QGIS 3.28+ (PyQt5) y QGIS
+4.x (PyQt6). El núcleo de cálculo está probado (1 409 pruebas: 307 de la
+interfaz, la barra, los iconos, los símbolos y el ciclo de vida, 154 del núcleo y
+el catálogo, 110 de las ediciones masivas, los formularios y las tablas de
 catálogo, 100 de sectorizar (67 del reparto y 33 del recorte contra el lindero),
 82 de topología, revisión y perfil, 68 del diseño agronómico y la ETo, 49 del
 reparto en turnos, 51 de tanques y válvulas, 49 de las etiquetas del plano, 49
@@ -17,11 +17,59 @@ generadores, 28 del ejemplo de los dos depósitos, 15 de los turnos sobre las
 capas, 13 de la escala del sistema de coordenadas, 13 del motor epyt
 forzado, 24 del metrado, 21 del golpe de ariete, 21 del deshacer, 15 de la
 presión nominal, 14 de los algoritmos de Procesos, 10 de la memoria de cálculo
-y 4 de las tareas en segundo plano).
+4 de las tareas en segundo plano, 14 del estado de los emisores y la
+uniformidad de emisión y 7 de la comparación DDA y PDA).
 Diez de ellas
 se contrastan contra el motor EPANET real y otras tantas contra `refet` y `pyet`
 para la evapotranspiración. La interfaz está completa pero necesita pruebas
 dentro de QGIS.
+
+## Novedades de la 0.22: cómo trabaja cada emisor
+
+### Estado de los emisores en el mapa
+
+Cada emisor guarda ahora dos resultados más: **`q_pct`**, el porcentaje de su
+caudal nominal que entrega de verdad, y **`estado_em`**, dónde cae su presión
+frente a su banda de trabajo: *bajo mínimo* (un autocompensante deja de regular
+y entrega menos), *en rango* o *sobre máximo* (la regulación ya no está
+garantizada y la membrana trabaja forzada). En el grupo «Resultados», la capa
+**Estado de los emisores** los pinta en rojo, naranja o verde, así que de un
+vistazo se ve qué parte de la subunidad trabaja fuera de banda. Reemplaza a la
+antigua «Emisores por debajo de su presión», que solo miraba un lado. Un
+proyecto anterior recibe los dos campos nuevos la primera vez que se calcula.
+
+### Aviso por encima de la presión máxima
+
+Después de cada cálculo, si algún emisor pasa de su P máx el panel lo dice con
+el peor caso y la lista de afectados, igual que ya hacía con los que no llegan
+al mínimo. Es lo que pasa en la cabecera de una subunidad con mucho desnivel,
+y la salida suele ser una reductora a la entrada o partir la subunidad.
+
+### Uniformidad de emisión
+
+Con goteros autocompensantes el CU hidráulico sale casi siempre 100 %: todos
+entregan lo mismo porque para eso están hechos. Lo que manda entonces es la
+variación de fabricación, y eso es lo que mide la uniformidad de emisión de
+Keller y Karmeli:
+
+    UE = 100 · (1 − 1.27 · CV / √n) · q mín / q medio
+
+CV es el coeficiente de variación de fabricación del catálogo de emisores, n
+los emisores que mojan cada planta (sale del diseño agronómico; sin él se
+supone uno, que es lo más exigente) y q mín / q medio la relación entre el
+emisor más desfavorecido y el medio. Solo se aplica a goteros y
+microaspersores, sale en el resumen con su calificación (más de 90 %
+excelente, 80 a 90 % buena, 70 a 80 % aceptable) y en la memoria de cálculo.
+
+### Comparar DDA y PDA
+
+*Análisis → Comparar DDA y PDA* calcula la red dos veces con EPANET, por
+demanda y dependiente de la presión, y da una tabla por sector con el caudal
+pedido, el entregado en cada modelo, lo que falta en PDA y la presión mínima
+en cada uno. Si el diseño está holgado, las dos coinciden y el plugin lo dice;
+si no, el porcentaje que falta mide cuánto le falta a la red y en qué
+sectores, que es más informativo que una presión negativa en DDA. Corre en
+segundo plano y el resultado entra en la memoria de cálculo.
 
 ## Novedades de la 0.21
 
@@ -226,7 +274,7 @@ Hidráulica*, así que se les puede asignar un atajo de teclado desde
 |---|---|
 | **Proyecto** | Crear capas · Crear capa de sectores · Sanear topología · Muestrear cotas · Comprobar autoensamblado · Diseño agronómico · Curva de la bomba desde ficha técnica · Mejorar formularios |
 | **Edición de la red** | Cambiar emisores por sector · Ajustar longitud · Repetir lateral · Borrar lateral · Invertir sentido · Partir tramo · Unir tramos |
-| **Análisis** | Verificar red · Predimensionar · Turnos de riego por sectores · Calcular (interno) · Calcular con EPANET · Perfil longitudinal · Capas de resultados · Etiquetas y sentido del flujo · Cerrar las capas de resultados · Calcular ADT · Presión nominal y golpe de ariete · Metrado de materiales · Memoria de cálculo · Exportar .INP |
+| **Análisis** | Verificar red · Predimensionar · Turnos de riego por sectores · Calcular (interno) · Calcular con EPANET · Comparar DDA y PDA · Perfil longitudinal · Capas de resultados · Etiquetas y sentido del flujo · Cerrar las capas de resultados · Calcular ADT · Presión nominal y golpe de ariete · Metrado de materiales · Memoria de cálculo · Exportar .INP |
 
 Los botones que dejan el ratón esperando un clic en el mapa —las once de
 dibujo, más borrar, invertir, partir, unir y el perfil— se quedan hundidos
@@ -2342,6 +2390,8 @@ core/          Python puro, sin QGIS — todo lo testeable
                (tubería, bomba, válvula con sus seis tipos de EPANET)
   adt          altura dinámica total desglosada y selección de bomba
   presiones    presión nominal en marcha y con la red parada
+  emisores     estado de cada emisor frente a su banda y uniformidad de emisión
+  comparar     la misma red en DDA y en PDA, con el déficit por sector
   ariete       golpe de ariete: Korteweg, Joukowsky, Michaud, Mendiluce
   metrado      tuberías, elementos y accesorios por sector
   memoria      la memoria de cálculo en HTML
@@ -2384,9 +2434,9 @@ gui/           interfaz
   panel        panel acoplable: los parámetros
   exportar     la memoria a PDF, ODT o HTML con Qt
 resources/
-  iconos/      39 SVG generados por gen_iconos.py: tarjeta teñida por grupo
+  iconos/      40 SVG generados por gen_iconos.py: tarjeta teñida por grupo
   simbolos/    7 SVG de gen_simbolos.py: lo que se pinta sobre la ortofoto
-tests/         1 383 pruebas (núcleo, topología, interfaz, ciclo de vida, enganche)
+tests/         1 409 pruebas (núcleo, topología, interfaz, ciclo de vida, enganche)
 ```
 
 ## Panel de mensajes

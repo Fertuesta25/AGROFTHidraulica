@@ -87,6 +87,8 @@ class AgroftHidraulica(
         self._tarea_calculo = None
         self._descargado = False
         self._proveedor = None
+        # la última comparación DDA/PDA, para la memoria de cálculo
+        self._comparacion = None
         self._red_señalada = None
         self.catalogo_bombas = None
         self._tanque_por_defecto = Tanque()
@@ -291,6 +293,7 @@ class AgroftHidraulica(
         "quitar_resultados": "quitar_resultados",
         "exportar_inp": "exportar_inp",
         "presiones": "verificar_presiones",
+        "comparar": "comparar_modelos",
         "metrado": "exportar_metrado",
         "memoria": "exportar_memoria",
     }
@@ -392,6 +395,20 @@ class AgroftHidraulica(
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _parametros_del_proyecto(self):
+        """Los del panel, más lo que el diseño agronómico sabe de la plantación.
+
+        Los emisores que mojan cada planta entran en la uniformidad de emisión
+        de Keller y Karmeli; sin diseño agronómico se supone uno, que es el
+        caso más exigente.
+        """
+        prm = self.panel.leer_parametros()
+        agro = getattr(self, "res_agronomia", None)
+        n = getattr(agro, "emisores_minimos", 0) if agro is not None else 0
+        if n and n > 0:
+            prm.emisores_por_planta = int(n)
+        return prm
+
     def _construir_red(self):
         if not self._asegurar_capas():
             return None
@@ -399,7 +416,7 @@ class AgroftHidraulica(
             self.capa_nodos,
             self.capa_tramos,
             self.panel.catalogo_emisores,
-            self.panel.leer_parametros(),
+            self._parametros_del_proyecto(),
         )
         self.panel.mensajes(avisos)
         errores = red.validar()
@@ -416,7 +433,7 @@ class AgroftHidraulica(
             self.capa_nodos,
             self.capa_tramos,
             self.panel.catalogo_emisores,
-            self.panel.leer_parametros(),
+            self._parametros_del_proyecto(),
         )
         self.panel.mensajes(avisos)
         if not red.fuentes():

@@ -2180,12 +2180,11 @@ class TestGrupoResultados(unittest.TestCase):
         estados = [n.isVisible() for n in self.grupo.buscar_grupo().findLayers()]
         self.assertTrue(all(estados), "se perdió lo que el usuario tenía encendido")
 
-    def test_la_capa_de_emisores_bajos_va_filtrada(self):
+    def test_la_capa_de_estado_de_los_emisores_va_filtrada(self):
         self._publicar()
         capas = {n.layer().name(): n.layer() for n in self.grupo.buscar_grupo().findLayers()}
-        alerta = capas["Emisores por debajo de su presión"]
-        self.assertIn("presion", alerta.subsetString())
-        self.assertIn("p_req", alerta.subsetString())
+        estado = capas["Estado de los emisores"]
+        self.assertIn("emisor", estado.subsetString())
 
     def test_quitarlo_no_deja_capas_sueltas_en_el_proyecto(self):
         self._publicar()
@@ -6186,6 +6185,27 @@ class TestCalculoEnSegundoPlano(unittest.TestCase):
         self.plugin.red = object()               # otro análisis tomó el relevo
         vieja.correr()
         self.assertIsNone(self.plugin.res_solver)
+
+    def test_comparar_dda_y_pda_en_segundo_plano(self):
+        self.plugin.despachar("comparar")
+        self.assertEqual(len(self.gestor.tareas), 1)
+        self.assertIsNone(self.plugin._comparacion)
+        self.gestor.tareas[0].correr()
+        self.assertIsNotNone(self.plugin._comparacion)
+        self.assertTrue(self.plugin._comparacion.ok)
+        self.assertIn("DDA contra PDA", self.plugin.panel.resumen.toPlainText())
+        self.assertIsNone(self.plugin._tarea_calculo)
+        self.assertIn("Comparación DDA y PDA", self.plugin.componer_memoria())
+
+    def test_comparar_sin_epanet_lo_dice(self):
+        from unittest import mock
+
+        ep = self.modulo.epanet_mod
+        sin = ep.MotorInfo(False, "interno", "No se encontró EPANET.")
+        with mock.patch.object(ep, "detectar_motor", lambda *a, **k: sin):
+            self.plugin.despachar("comparar")
+        self.assertEqual(self.gestor.tareas, [])
+        self.assertIn("necesita EPANET", self._log())
 
     def test_sin_gestor_calcula_en_el_acto(self):
         with __import__("unittest").mock.patch.object(self.tareas, "_gestor", lambda: None):

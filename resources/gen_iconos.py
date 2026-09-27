@@ -269,6 +269,13 @@ ICONOS = {
       <path d="M3 21h18" stroke="{GRIS}"/>
       <path d="M13 17V7M20 17V7M13 12h7" stroke="{MORADO}" stroke-width="2.2"/>
     """,
+    "comparar": f"""
+      <path d="M3 21h18" stroke="{GRIS}"/>
+      <rect x="4.5" y="6" width="5.5" height="15" rx="1" stroke="{AZUL}"/>
+      <rect x="14" y="11" width="5.5" height="10" rx="1" stroke="{AZUL}"
+            fill="{AZUL}" fill-opacity=".35"/>
+      <path d="M14 6h5.5" stroke="{ROJO}" stroke-dasharray="1.5 2"/>
+    """,
     "ariete": f"""
       <path d="M2 20h20" stroke="{GRIS}"/>
       <path d="M2 15h4l2.2-10 2.6 14 2.2-9 1.8 5H22" stroke="{ROJO}" stroke-width="2.2"/>
@@ -508,6 +515,7 @@ TARJETA_POR_ICONO = {
     "adt": MORADO_ANALISIS,
     "inp": MORADO_ANALISIS,
     "ariete": MORADO_ANALISIS,
+    "comparar": MORADO_ANALISIS,
     "metrado": MORADO_ANALISIS,
     "memoria": MORADO_ANALISIS,
     "resultados": MORADO_ANALISIS,

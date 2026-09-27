@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence
 
 from . import ariete as ariete_mod
+from . import comparar as comparar_mod
+from . import emisores as emisores_mod
 from . import metrado as metrado_mod
 from . import presiones as pres_mod
 from .red import Red, TipoTramo
@@ -48,6 +50,7 @@ class DatosMemoria:
     escenarios_ariete: Optional[List] = None
     tiempo_cierre: float = 10.0
     metrado: object = None
+    comparacion: object = None            # core.comparar.Comparacion
     moneda: str = ""
     avisos: List[str] = field(default_factory=list)
     max_filas_tramos: int = 400
@@ -246,6 +249,36 @@ def componer(d: DatosMemoria) -> str:
             if len(conduccion) > len(recortado):
                 s.p(f"… y {len(conduccion) - len(recortado)} tramos más.", "nota")
 
+        estados = emisores_mod.resumir(red)
+        ue = getattr(rs, "uniformidad_emision", None) if rs is not None else None
+        if ue is None:
+            ue = emisores_mod.uniformidad_emision(
+                red, getattr(prm, "emisores_por_planta", 1))
+        if estados.total or ue is not None:
+            s.html("<h3>Emisores: banda de presión y uniformidad</h3>")
+            filas_em = []
+            if estados.total:
+                for est in emisores_mod.ESTADOS:
+                    filas_em.append((f"Emisores {est}", f"{estados.cuenta[est]} de "
+                                     f"{estados.total}"))
+            if ue is not None:
+                filas_em += [
+                    ("Uniformidad de emisión (Keller y Karmeli)",
+                     f"{ue.ue:.1f} % ({ue.calificacion})"),
+                    ("CV de fabricación / emisores por planta", f"{ue.cv:.2f} / {ue.n}"),
+                    ("q mín / q medio", f"{ue.q_min_lh:.3f} / {ue.q_med_lh:.3f} L/h"),
+                ]
+            s.html(_tabla(filas_em, ["Concepto", "Valor"], ["left", "left"]))
+            if ue is not None:
+                s.p("UE = 100 · (1 − 1.27 · CV / √n) · q mín / q medio. Con goteros "
+                    "autocompensantes el CU hidráulico sale casi siempre 100 %; lo que "
+                    "manda es la variación de fabricación."
+                    + (" Hay modelos con CV distinto: se usó el mayor." if ue.varios_cv else ""),
+                    "nota")
+            aviso_max = emisores_mod.mensaje_sobre_maximo(estados)
+            if aviso_max:
+                s.p(esc(aviso_max), "mal")
+
         consumo = sorted(
             (n for n in red.nodos.values() if n.es_consumo and n.presion is not None),
             key=lambda n: n.presion,
@@ -258,6 +291,15 @@ def componer(d: DatosMemoria) -> str:
                  for n in consumo],
                 ["Nodo", "Tipo", "Cota (m)", "Carga (m)", "Presión (m)", "q (L/h)"],
             ))
+
+    # --- DDA contra PDA ---------------------------------------------------
+    if d.comparacion is not None and getattr(d.comparacion, "ok", False):
+        s.titulo("Comparación DDA y PDA")
+        s.p("La red se calculó dos veces: por demanda (DDA), donde cada consumo recibe "
+            "su caudal y la presión es la que resulte, y dependiente de la presión "
+            "(PDA), donde cada consumo entrega lo que su presión le permite. La "
+            "diferencia es el caudal que la red deja de entregar.")
+        s.html(_borde(comparar_mod.tabla_html(d.comparacion)))
 
     # --- turnos -----------------------------------------------------------
     if d.plan_turnos is not None:

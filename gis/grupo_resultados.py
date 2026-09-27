@@ -71,11 +71,15 @@ CAPAS: Tuple[CapaResultado, ...] = (
         ayuda="Ancho de línea proporcional al caudal que lleva la tubería.",
     ),
     CapaResultado(
-        "Emisores por debajo de su presión",
+        "Estado de los emisores",
         "nodos",
-        "estilo_emisores_bajos",
-        filtro="\"tipo\" = 'emisor' AND \"presion\" < \"p_req\"",
-        ayuda="Los que no llegan a su presión nominal: ahí baja la uniformidad.",
+        "estilo_estado_emisores",
+        filtro="\"tipo\" = 'emisor'",
+        ayuda=(
+            "Rojo, bajo su presión mínima (deja de regular y entrega menos); "
+            "naranja, sobre su máxima; verde, dentro de su banda. El campo q_pct "
+            "dice qué porcentaje de su caudal nominal entrega cada uno."
+        ),
     ),
 )
 

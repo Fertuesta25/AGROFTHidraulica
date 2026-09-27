@@ -1301,6 +1301,13 @@ class TestMetadatos(unittest.TestCase):
         ruta = os.path.join(os.path.dirname(self.ruta), icono)
         self.assertTrue(os.path.isfile(ruta), f"no existe el icono {icono}")
 
+    def test_todos_los_campos_se_leen_como_los_lee_qgis(self):
+        """QGIS lee metadata.txt con ConfigParser, que interpola: un «%» suelto
+        en el historial de cambios hace fallar la lectura de ese campo."""
+        for clave in self.meta:
+            with self.subTest(campo=clave):
+                self.meta[clave]
+
     def test_la_version_tiene_formato_valido(self):
         self.assertRegex(self.meta["version"], r"^\d+\.\d+\.\d+$")
 

@@ -28,6 +28,7 @@ GEOM_LINEA = tipo_geometria("Line")
 COLOR_FLECHA = "#2E9E96"
 TAMANO_FLECHA_MM = 3.0
 
+from ..core import emisores as emisores_mod
 from ..core.red import Red
 from .deshacer import escritura
 
@@ -42,6 +43,8 @@ def volcar_resultados(
         fn.indexOf("carga"),
         fn.indexOf("q_emit_lh"),
     )
+    # campos de la 0.22: un proyecto anterior no los tiene y se saltan
+    i_pct, i_est = fn.indexOf("q_pct"), fn.indexOf("estado_em")
     cambios_n: Dict[int, Dict[int, object]] = {}
     for f in capa_nodos.getFeatures():
         n = red.nodos.get(str(f["id"] or ""))
@@ -52,6 +55,11 @@ def volcar_resultados(
             i_carga: round(n.carga, 3) if n.carga is not None else None,
             i_qe: round(n.caudal_emitido_lh, 3) if n.caudal_emitido_m3s is not None else None,
         }
+        if i_pct >= 0:
+            pct = emisores_mod.pct_nominal(n)
+            cambios_n[f.id()][i_pct] = round(pct, 1) if pct is not None else None
+        if i_est >= 0:
+            cambios_n[f.id()][i_est] = emisores_mod.estado(n)
 
     ft = capa_tramos.fields()
     i_q, i_v, i_hf, i_j = (
@@ -683,20 +691,34 @@ def estilo_caudales(capa_tramos: QgsVectorLayer) -> None:
     capa_tramos.triggerRepaint()
 
 
-def estilo_emisores_bajos(capa_nodos: QgsVectorLayer) -> None:
-    """Los emisores que no llegan a su presión: aspa roja y bien visible.
+#: (estado, forma, color, tamaño, leyenda). Lo que está bien va pequeño y en
+#: verde: lo que se tiene que ver de lejos es lo que está fuera de la banda.
+ESTILO_ESTADO_EMISOR = (
+    (emisores_mod.BAJO, "cross2", "#b91c1c", 3.6, "Bajo su presión mínima"),
+    (emisores_mod.SOBRE, "triangle", "#d97706", 3.4, "Sobre su presión máxima"),
+    (emisores_mod.EN_RANGO, "circle", "#16a34a", 1.6, "Dentro de su banda"),
+)
 
-    Esta capa va filtrada, así que si no se ve nada es que no hay ninguno, que
-    es exactamente la respuesta que se busca.
+
+def estilo_estado_emisores(capa_nodos: QgsVectorLayer) -> None:
+    """Cada emisor según trabaje dentro o fuera de su banda de presión.
+
+    La capa va filtrada a los emisores. Si no hay rojos ni naranjas, la
+    subunidad trabaja entera dentro de su banda, que es la respuesta que se
+    busca al mirarla.
     """
-    from qgis.core import QgsSingleSymbolRenderer
+    from qgis.core import QgsRuleBasedRenderer
 
-    simbolo = _marcador("cross2", "#b91c1c", 3.6)
-    try:
-        simbolo.symbolLayer(0).setStrokeWidth(0.8)
-    except (AttributeError, RuntimeError):
-        pass
-    capa_nodos.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    raiz = QgsRuleBasedRenderer.Rule(None)
+    for estado, forma, color, tamano, leyenda in ESTILO_ESTADO_EMISOR:
+        simbolo = _marcador(forma, color, tamano)
+        if forma == "cross2":
+            try:
+                simbolo.symbolLayer(0).setStrokeWidth(0.8)
+            except (AttributeError, RuntimeError):
+                pass
+        raiz.appendChild(_regla(simbolo, f"\"estado_em\" = '{estado}'", leyenda))
+    capa_nodos.setRenderer(QgsRuleBasedRenderer(raiz))
     capa_nodos.triggerRepaint()
 
 
@@ -758,6 +780,21 @@ def resumen_html(red: Red, res_solver=None, res_adt=None, motor: str = "") -> st
                 "<span style='color:#b91c1c'>Emisores bajo su presión mínima</span>",
                 f"<span style='color:#b91c1c'>{bajo} de {total} ({pct:.0f} %) — "
                 f"mínimo {res_solver.presion_min_requerida:.1f} m</span>",
+            )
+        sobre = getattr(res_solver, "emisores_sobre_maximo", 0)
+        if sobre and total:
+            fila(
+                "<span style='color:#b45309'>Emisores sobre su presión máxima</span>",
+                f"<span style='color:#b45309'>{sobre} de {total} "
+                f"({100.0 * sobre / total:.0f} %)</span>",
+            )
+        ue = getattr(res_solver, "uniformidad_emision", None)
+        if ue is not None:
+            fila(
+                "Uniformidad de emisión (Keller-Karmeli)",
+                f"{ue.ue:.1f} % ({ue.calificacion}) · CV {ue.cv:.2f}, "
+                f"{ue.n} emisor(es) por planta, q mín/q medio "
+                f"{ue.q_min_lh / ue.q_med_lh:.3f}",
             )
         if res_solver.cu:
             if getattr(res_solver, "uniformidad_impuesta", False):
