@@ -155,7 +155,7 @@ class TestSectorRecortaLaterales(unittest.TestCase):
         izquierda = max(y for x, y in pts if x < 20)
         derecha = max(y for x, y in pts if x > 80)
         self.assertGreater(izquierda, derecha + 20.0)
-        self.assertIn("ajustados al sector", " ".join(res.mensajes))
+        self.assertIn("ajustados a la subunidad", " ".join(res.mensajes))
 
     def test_el_retiro_deja_libre_el_borde(self):
         retiro = 8.0
@@ -224,7 +224,7 @@ class TestSectorRecortaLaterales(unittest.TestCase):
         )
         ys = [y for _x, y in _puntos(_emisores(nodos))]
         self.assertLessEqual(max(ys), 100.0)
-        self.assertIn("recortado al sector", " ".join(res.mensajes))
+        self.assertIn("recortado a la subunidad", " ".join(res.mensajes))
 
     def test_un_lateral_fuera_del_sector_no_se_genera(self):
         nodos, tramos = _capas()
@@ -238,7 +238,7 @@ class TestSectorRecortaLaterales(unittest.TestCase):
             catalogo_por_defecto(), ParametrosProyecto(),
         )
         self.assertEqual(_emisores(nodos), [])
-        self.assertIn("fuera del sector", " ".join(res.mensajes))
+        self.assertIn("fuera de la subunidad", " ".join(res.mensajes))
 
 
 class TestGenerarValvula(unittest.TestCase):
@@ -409,6 +409,50 @@ class TestGeometriaDePoligonos(unittest.TestCase):
             [(10.0, 50.0), (100.0, 50.0)],
         )
         self.assertEqual(geo.recortar_al_poligono([(-10.0, 50.0), (-5.0, 50.0)], CUADRADO), [])
+
+
+
+
+class TestVariosLateralesPorLinea(unittest.TestCase):
+    """Doble línea de goteo y más: varios laterales por línea de cultivo."""
+
+    def _xs(self, cfg):
+        nodos, tramos, res = _generar(cfg, [(0.0, 0.0), (100.0, 0.0)])
+        xs = sorted({round(x, 3) for x, _y in _puntos(_emisores(nodos))})
+        return xs, res
+
+    def test_uno_por_linea_como_siempre(self):
+        xs, _res = self._xs(_cfg(sector=CUADRADO))
+        self.assertEqual(xs[:3], [5.0, 15.0, 25.0])
+
+    def test_dos_por_linea_centrados(self):
+        cfg = _cfg(sector=CUADRADO)
+        cfg.laterales_por_linea, cfg.entre_laterales = 2, 2.0
+        xs, res = self._xs(cfg)
+        self.assertEqual(xs[:4], [4.0, 6.0, 14.0, 16.0])
+        self.assertEqual(len(xs), 20)
+        self.assertIn("2 laterales por línea", " ".join(res.mensajes))
+
+    def test_tres_por_linea(self):
+        cfg = _cfg(sector=CUADRADO)
+        cfg.laterales_por_linea, cfg.entre_laterales = 3, 1.5
+        xs, _res = self._xs(cfg)
+        self.assertEqual(xs[:3], [3.5, 5.0, 6.5])
+        self.assertEqual(len(xs), 30)
+
+    def test_si_se_juntan_con_la_linea_vecina_avisa(self):
+        cfg = _cfg(sector=CUADRADO)
+        cfg.laterales_por_linea, cfg.entre_laterales = 3, 6.0
+        nodos, _t, res = _generar(cfg, [(0.0, 0.0), (100.0, 0.0)])
+        self.assertEqual(_emisores(nodos), [])
+        self.assertIn("se juntarían", " ".join(res.mensajes))
+
+    def test_cada_lateral_tiene_su_salida(self):
+        cfg = _cfg(sector=CUADRADO)
+        cfg.laterales_por_linea, cfg.entre_laterales = 2, 2.0
+        nodos, tramos, _res = _generar(cfg, [(0.0, 0.0), (100.0, 0.0)])
+        porta = [f for f in tramos.features if f["tipo"] == "portalateral"]
+        self.assertEqual(len(porta), 20)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QFrame, QLabel, QVBoxLayout
 
 from ..compat import buscar_enum
+from ..core.i18n import tr
 
 #: Separación entre la punta del cursor y la esquina del cuadro, en píxeles.
 DESPLAZAMIENTO = (18, 18)
@@ -64,19 +65,19 @@ def lineas_de_medida(
         lineas.append(f"{largo:,.2f} m".replace(",", " "))
 
     if azimut is not None:
-        lineas.append(f"Azimut {azimut:.1f}°")
+        lineas.append(tr("Azimut {azimut:.1f}°").format(azimut=azimut))
     if tramos >= 2:
-        lineas.append(f"Total {total:,.2f} m en {tramos} tramos".replace(",", " "))
+        lineas.append(tr("Total {total:,.2f} m en {tramos} tramos").format(total=total, tramos=tramos).replace(",", " "))
 
     if tecleado:
-        lineas.append("Intro clava el vértice · Esc descarta lo tecleado")
+        lineas.append(tr("Intro clava el vértice · Esc descarta lo tecleado"))
     elif fija > 0:
         lineas.append(
-            f"Teclee otra medida e Intro · Ctrl libera · Mayús {paso_azimut:g}°"
+            tr("Teclee otra medida e Intro · Ctrl libera · Mayús {paso_azimut:g}°").format(paso_azimut=paso_azimut)
         )
     else:
         lineas.append(
-            f"Teclee los metros e Intro · Mayús ajusta a {paso_azimut:g}°"
+            tr("Teclee los metros e Intro · Mayús ajusta a {paso_azimut:g}°").format(paso_azimut=paso_azimut)
         )
     return lineas
 

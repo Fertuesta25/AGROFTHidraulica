@@ -14,12 +14,61 @@ from __future__ import annotations
 
 import math
 from typing import List, Literal, Optional
+from .i18n import tr
 
 G = 9.80665           # m/s2 — la gravedad de TODO el plugin, no solo de aquí
 RHO = 1000.0          # kg/m3, agua a temperatura de riego
 NU_AGUA_20C = 1.004e-6  # viscosidad cinemática, m2/s
 
 MetodoPerdida = Literal["HW", "DW"]
+
+
+def viscosidad_relativa(temperatura_c: float = 20.0) -> float:
+    """Viscosidad cinemática del agua respecto de la de 20 °C (1 a 20 °C).
+
+    Viscosidad dinámica por Vogel y densidad por Kell; entre 0 y 50 °C se
+    aparta menos del 1 % de las tablas. Es el valor que EPANET pide en
+    «Viscosity». A 10 °C el agua es un 30 % más viscosa; a 30 °C, un 20 % menos.
+    """
+    def nu(t):
+        t = max(0.0, min(60.0, float(t)))
+        mu = 2.414e-5 * 10.0 ** (247.8 / (t + 133.15))
+        rho = 1000.0 * (1.0 - (t + 288.9414) * (t - 3.9863) ** 2
+                        / (508929.2 * (t + 68.12963)))
+        return mu / rho
+    return nu(temperatura_c) / nu(20.0)
+
+
+def viscosidad_agua(temperatura_c: float = 20.0) -> float:
+    """Viscosidad cinemática del agua a esa temperatura, m²/s."""
+    return NU_AGUA_20C * viscosidad_relativa(temperatura_c)
+
+
+#: viscosidad con la que calcula Darcy-Weisbach cuando no se le da otra: la del
+#: agua a la temperatura del proyecto (0.115.0). La fija `fijar_temperatura_agua`.
+_nu_proyecto = NU_AGUA_20C
+
+
+def fijar_temperatura_agua(temperatura_c: Optional[float]) -> float:
+    """Deja la viscosidad del proyecto en la del agua a esa temperatura.
+
+    La llaman el panel al leer los parámetros y el solver al empezar, para que
+    todo Darcy-Weisbach del proyecto (cálculo, dimensionado, F de Christiansen)
+    use la misma. None o un valor absurdo la deja en 20 °C.
+    """
+    global _nu_proyecto
+    try:
+        t = float(temperatura_c)
+    except (TypeError, ValueError):
+        t = 20.0
+    if not 0.0 <= t <= 60.0:
+        t = 20.0
+    _nu_proyecto = viscosidad_agua(t)
+    return _nu_proyecto
+
+
+def viscosidad_del_proyecto() -> float:
+    return _nu_proyecto
 
 
 # ---------------------------------------------------------------------------
@@ -66,17 +115,84 @@ def factor_friccion(re: float, d_m: float, rug_m: float) -> float:
 
 
 def hf_darcy_weisbach(
-    q_m3s: float, l_m: float, d_m: float, rug_mm: float = 0.0015, nu: float = NU_AGUA_20C
+    q_m3s: float, l_m: float, d_m: float, rug_mm: float = 0.0015,
+    nu: Optional[float] = None
 ) -> float:
-    """Pérdida de carga por fricción, Darcy-Weisbach con Swamee-Jain."""
+    """Pérdida de carga por fricción, Darcy-Weisbach con Swamee-Jain.
+
+    Sin `nu`, con la viscosidad del agua a la temperatura del proyecto."""
     if q_m3s == 0 or l_m == 0 or d_m <= 0:
         return 0.0
+    if nu is None:
+        nu = _nu_proyecto
     q = abs(q_m3s)
     a = math.pi * d_m**2 / 4.0
     v = q / a
     re = v * d_m / nu
     f = factor_friccion(re, d_m, rug_mm / 1000.0)
     return f * (l_m / d_m) * v**2 / (2.0 * G)
+
+
+def exponente_caudal(metodo: str = "HW") -> float:
+    """Exponente m de hf ∝ Q^m: 1.852 en Hazen-Williams, 1.75 (Blasius) en
+    Darcy-Weisbach con tubo liso, que es el régimen de un lateral."""
+    return 1.75 if metodo == "DW" else 1.852
+
+
+def factor_salidas(posiciones, largo: float = None, m: float = 1.852) -> float:
+    """F de Christiansen de un lateral con salidas iguales en `posiciones`.
+
+    Se calcula sumando tramo a tramo, no con la fórmula cerrada: así vale igual
+    con el primer emisor a media separación, con una separación irregular o con
+    el lateral recortado contra el lindero. El tramo entre la salida k−1 y la k
+    lleva el caudal de las salidas k..N, una fracción (N−k+1)/N del total, y
+    pierde esa fracción elevada a m. F es la pérdida real dividida por la que
+    habría si todo el caudal saliera por el final.
+
+    `posiciones` son las distancias de cada salida a la entrada; `largo`, la
+    longitud del tramo equivalente (por omisión, hasta la última salida).
+    """
+    s = sorted(float(p) for p in posiciones)
+    n = len(s)
+    if n == 0:
+        return 1.0
+    largo = s[-1] if largo is None else float(largo)
+    if largo <= 0:
+        return 1.0
+    total, anterior = 0.0, 0.0
+    for k, pos in enumerate(s):
+        fraccion = (n - k) / n
+        total += (fraccion ** m) * (pos - anterior)
+        anterior = pos
+    return max(0.0, min(1.0, total / largo))
+
+
+def factor_salidas_metodo(posiciones, largo: float, q_total_m3s: float, d_m: float,
+                          metodo: str = "HW", c_hw: float = 150.0,
+                          rug_mm: float = 0.0015) -> float:
+    """F de Christiansen calculado con la fórmula de pérdida del proyecto.
+
+    Con Hazen-Williams es `factor_salidas` con m = 1.852, que es exacto porque
+    la fórmula es una potencia fija del caudal. Con Darcy-Weisbach no hay un m
+    fijo: el factor de fricción cambia con el número de Reynolds, que a lo
+    largo de un lateral baja de la entrada a la cola (en uno de 13.6 mm con
+    100 goteros de 2 L/h el exponente efectivo ronda 1.98, no el 1.75 de
+    Blasius). Ahí F se calcula sumando la pérdida
+    de cada trozo con su propio caudal y dividiendo por la de todo el caudal en
+    todo el largo, que es lo que el cálculo hará después con F·hf(Q, L).
+    """
+    s = sorted(float(p) for p in posiciones)
+    if metodo != "DW" or not s or q_total_m3s <= 0 or d_m <= 0:
+        return factor_salidas(s, largo, exponente_caudal(metodo))
+    largo = s[-1] if largo is None else float(largo)
+    referencia = hf_darcy_weisbach(q_total_m3s, largo, d_m, rug_mm)
+    if largo <= 0 or referencia <= 0:
+        return 1.0
+    n, total, anterior = len(s), 0.0, 0.0
+    for k, pos in enumerate(s):
+        total += hf_darcy_weisbach(q_total_m3s * (n - k) / n, pos - anterior, d_m, rug_mm)
+        anterior = pos
+    return max(0.0, min(1.0, total / referencia))
 
 
 def hf(
@@ -200,8 +316,10 @@ DIAMETRO_MIN_HW_MM = 50.0
 DESVIO_MAX_HW = 0.10
 
 
-def reynolds(q_m3s: float, d_m: float, nu: float = NU_AGUA_20C) -> float:
+def reynolds(q_m3s: float, d_m: float, nu: Optional[float] = None) -> float:
     """Número de Reynolds del flujo en la tubería."""
+    if nu is None:
+        nu = _nu_proyecto
     if d_m <= 0 or nu <= 0:
         return 0.0
     return velocidad(q_m3s, d_m) * d_m / nu
@@ -228,13 +346,12 @@ def motivos_fuera_de_rango_hw(q_m3s: float, d_m: float) -> List[str]:
     re = reynolds(q_m3s, d_m)
     if 0 < re < RE_MIN_HW:
         motivos.append(
-            f"Reynolds {re:,.0f}".replace(",", " ")
-            + f", por debajo de {RE_MIN_HW:,.0f}".replace(",", " ")
+            tr("Reynolds {re:,.0f}").format(re=re).replace(",", " ")
+            + tr(", por debajo de {re_min_hw:,.0f}").format(re_min_hw=RE_MIN_HW).replace(",", " ")
         )
     if 0 < d_m * 1000.0 < DIAMETRO_MIN_HW_MM:
         motivos.append(
-            f"diámetro interior {d_m * 1000.0:.1f} mm, por debajo de "
-            f"{DIAMETRO_MIN_HW_MM:g} mm"
+            tr("diámetro interior {d_m_1000_0:.1f} mm, por debajo de {diametro_min_hw_mm:g} mm").format(d_m_1000_0=d_m * 1000.0, diametro_min_hw_mm=DIAMETRO_MIN_HW_MM)
         )
     return motivos
 
@@ -247,7 +364,8 @@ def motivos_fuera_de_rango_hw(q_m3s: float, d_m: float) -> List[str]:
 def factor_christiansen(n: int, m: float = 1.852, primera_a_mitad: bool = True) -> float:
     """Factor F de Christiansen para tuberías con N salidas equidistantes.
 
-    m = 1.852 para Hazen-Williams, 2.0 para Darcy-Weisbach.
+    m = 1.852 para Hazen-Williams. Con Darcy-Weisbach no hay un m fijo: use
+    `factor_christiansen_metodo`, que lo calcula tramo a tramo como la red.
 
     Si `primera_a_mitad` es True se aplica la corrección de Jensen-Fratini para
     el caso, habitual en riego, en que la primera salida está a Se/2 del origen:
@@ -279,9 +397,30 @@ def hf_multiple_salidas(
     Es el cálculo rápido de predimensionamiento: hf_total * F. El cálculo fino,
     tramo a tramo, lo hace el solver.
     """
-    m = 2.0 if metodo == "DW" else 1.852
     h = hf(q_total_m3s, l_m, d_m, metodo, c_hw, rug_mm)
-    return h * factor_christiansen(n_salidas, m, primera_a_mitad)
+    return h * factor_christiansen_metodo(n_salidas, l_m, q_total_m3s, d_m, metodo,
+                                          c_hw, rug_mm, primera_a_mitad)
+
+
+def factor_christiansen_metodo(n: int, l_m: float, q_total_m3s: float, d_m: float,
+                               metodo: MetodoPerdida = "HW", c_hw: float = 150.0,
+                               rug_mm: float = 0.0015, primera_a_mitad: bool = True) -> float:
+    """F de Christiansen con la fórmula de pérdida del proyecto, el mismo que usa
+    el cálculo de la red.
+
+    Con Hazen-Williams es la fórmula cerrada con m = 1.852, que es exacta. Con
+    Darcy-Weisbach no hay un exponente fijo (el factor de fricción cambia con el
+    Reynolds a lo largo del lateral), así que se suma tramo a tramo con
+    `factor_salidas_metodo`, igual que hace el lateral equivalente de la red:
+    así el predimensionado y la simulación cuentan la misma pérdida.
+    """
+    if metodo != "DW" or n <= 1 or l_m <= 0 or q_total_m3s <= 0:
+        return factor_christiansen(n, exponente_caudal(metodo), primera_a_mitad)
+    s = l_m / n
+    inicio = s / 2.0 if primera_a_mitad else s
+    posiciones = [inicio + i * s for i in range(n)]
+    return factor_salidas_metodo(posiciones, posiciones[-1], q_total_m3s, d_m, metodo,
+                                 c_hw, rug_mm)
 
 
 # ---------------------------------------------------------------------------

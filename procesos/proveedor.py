@@ -15,10 +15,10 @@ class ProveedorHidraulica(QgsProcessingProvider):
         return "agroft_hidraulica"
 
     def name(self):
-        return "AGROFT Hidráulica"
+        return "AGROFT Riego"
 
     def longName(self):
-        return "AGROFT Hidráulica: redes de riego presurizado"
+        return "AGROFT Riego: redes de riego presurizado"
 
     def icon(self):
         try:

@@ -1,7 +1,7 @@
-"""Ediciones masivas sobre las capas: emisores por sector y longitud de tramos.
+"""Ediciones masivas sobre las capas: emisores por subunidad y longitud de tramos.
 
 Son las dos operaciones que en una red de riego se hacen a mano una y otra vez:
-cambiar el emisor de un sector entero y ajustar un tramo a la longitud que de
+cambiar el emisor de una subunidad entera y ajustar un tramo a la longitud que de
 verdad mide en campo. Las dos tocan muchos registros a la vez, así que cada
 función devuelve un `ResultadoEdicion` con la cuenta de lo que cambió y por qué.
 """
@@ -41,7 +41,7 @@ class ResultadoEdicion:
 
 
 # ---------------------------------------------------------------------------
-# Emisores por sector
+# Emisores por subunidad
 # ---------------------------------------------------------------------------
 
 
@@ -61,13 +61,91 @@ def emisores_en(capa_nodos: QgsVectorLayer, geometria: Optional[QgsGeometry]) ->
     return dentro
 
 
+class IndiceEmisores:
+    """Los emisores de la capa con su índice espacial, armado una sola vez.
+
+    `emisores_en` lo arma en cada llamada; con 30 subunidades y el diálogo
+    recontando a cada casilla marcada eran segundos de espera.
+    """
+
+    def __init__(self, capa_nodos: QgsVectorLayer):
+        self.geometrias: Dict[int, QgsGeometry] = {}
+        emisores = []
+        for f in capa_nodos.getFeatures():
+            if f["tipo"] != TipoNodo.EMISOR.value:
+                continue
+            g = f.geometry()
+            if g is None or g.isEmpty():
+                continue
+            self.geometrias[f.id()] = g        # f.geometry() ya es una copia
+            emisores.append(f)
+        self.indice = QgsSpatialIndex()
+        for f in emisores:
+            self.indice.addFeature(f)
+
+    @property
+    def todos(self) -> List[int]:
+        return list(self.geometrias)
+
+    def dentro(self, geometria: Optional[QgsGeometry]) -> List[int]:
+        if geometria is None or geometria.isEmpty():
+            return self.todos
+        salida = []
+        for fid in self.indice.intersects(geometria.boundingBox()):
+            g = self.geometrias.get(fid)
+            if g is not None and geometria.contains(g):
+                salida.append(fid)
+        return salida
+
+
+def emisores_en_varias(capa_nodos: QgsVectorLayer,
+                       geometrias: Sequence[QgsGeometry],
+                       indice: Optional[IndiceEmisores] = None) -> List[int]:
+    """fid de los emisores dentro de cualquiera de las geometrías, sin repetir."""
+    indice = indice or IndiceEmisores(capa_nodos)
+    vistos, salida = set(), []
+    for g in geometrias:
+        if g is None or g.isEmpty():
+            continue
+        for fid in indice.dentro(g):
+            if fid not in vistos:
+                vistos.add(fid)
+                salida.append(fid)
+    return salida
+
+
+def tipos_de(capa_nodos: QgsVectorLayer, fids: Sequence[int],
+             catalogo: CatalogoEmisores) -> Dict[str, int]:
+    """{tipo de emisor (gotero, microaspersor, aspersor): cuántos nodos} de los
+    indicados, según su modelo del catálogo."""
+    cuenta: Dict[str, int] = {}
+    for fid in fids:
+        f = capa_nodos.getFeature(fid)
+        if not f.isValid():
+            continue
+        e = catalogo.buscar(str(f["emisor"] or "").strip())
+        tipo = e.tipo if e is not None else "otro"
+        cuenta[tipo] = cuenta.get(tipo, 0) + 1
+    return cuenta
+
+
 def _factor_agrupacion(f: QgsFeature, catalogo: CatalogoEmisores) -> float:
     """Cuántos emisores representa el nodo.
 
     Los laterales de goteo se esqueletizan agrupando N emisores en un nodo, con
     caudal N veces mayor. Al cambiar de modelo hay que conservar esa relación o
-    el sector pasaría de golpe a N veces menos agua.
+    la subunidad pasaría de golpe a N veces menos agua.
     """
+    # el campo n_emis (0.29) dice cuántos son; sin él, la razón de caudales.
+    # Con n_emis = 1 y un caudal distinto al del catálogo, el usuario cambió el
+    # caudal de cada emisor: no es un grupo y el nuevo modelo va tal cual
+    if f.fields().indexOf("n_emis") >= 0:
+        try:
+            n = int(f["n_emis"])
+            if n >= 1:
+                return float(n)
+        except (TypeError, ValueError):
+            pass
     actual = catalogo.buscar(str(f["emisor"] or "").strip())
     if actual is None or actual.q_nom_lh <= 0:
         return 1.0
@@ -79,6 +157,59 @@ def _factor_agrupacion(f: QgsFeature, catalogo: CatalogoEmisores) -> float:
         return 1.0
     factor = q / actual.q_nom_lh
     return factor if factor > 0 else 1.0
+
+
+def actualizar_emisores(
+    capa_nodos: QgsVectorLayer,
+    antes: CatalogoEmisores,
+    despues: CatalogoEmisores,
+    renombres: Optional[Dict[str, str]] = None,
+) -> int:
+    """Lleva a los emisores dibujados lo cambiado en el catálogo.
+
+    El nodo guarda el nombre del modelo, su caudal y la presión nominal. Si
+    el modelo se renombró, el nodo toma el nombre nuevo; si cambió su caudal o
+    su presión nominal, el nodo los toma también, conservando cuántos emisores
+    representa (q del nodo / q del modelo): sin esto el caudal del atributo,
+    que manda en el cálculo, dejaría el cambio sin efecto. Devuelve cuántos
+    nodos cambiaron.
+    """
+    renombres = dict(renombres or {})
+    if capa_nodos is None:
+        return 0
+    campos = capa_nodos.fields()
+    i_emisor, i_q, i_p = (campos.indexOf("emisor"), campos.indexOf("q_nom_lh"),
+                          campos.indexOf("p_req"))
+    if i_emisor < 0:
+        return 0
+    cambios: Dict[int, Dict[int, object]] = {}
+    for f in capa_nodos.getFeatures():
+        viejo_nombre = str(f["emisor"] or "").strip()
+        if not viejo_nombre or viejo_nombre == "NULL":
+            continue
+        nombre = renombres.get(viejo_nombre, viejo_nombre)
+        viejo = antes.buscar(viejo_nombre)
+        nuevo = despues.buscar(nombre)
+        if nuevo is None:
+            continue
+        atributos: Dict[int, object] = {}
+        if nombre != viejo_nombre:
+            atributos[i_emisor] = nombre
+        if viejo is not None and i_q >= 0 and abs(viejo.q_nom_lh - nuevo.q_nom_lh) > 1e-9:
+            try:
+                q = float(f["q_nom_lh"] or 0.0)
+            except (TypeError, ValueError):
+                q = 0.0
+            factor = q / viejo.q_nom_lh if (q > 0 and viejo.q_nom_lh > 0) else 1.0
+            atributos[i_q] = round(nuevo.q_nom_lh * factor, 4)
+        if viejo is not None and i_p >= 0 and abs(viejo.p_nom_mca - nuevo.p_nom_mca) > 1e-9:
+            atributos[i_p] = nuevo.p_nom_mca
+        if atributos:
+            cambios[f.id()] = atributos
+    if cambios:
+        escritura(capa_nodos).changeAttributeValues(cambios)
+        capa_nodos.triggerRepaint()
+    return len(cambios)
 
 
 def cambiar_emisores(
@@ -539,6 +670,26 @@ def borrar_cadena(
         if cadena is not None:
             a_borrar.discard(cadena[1])
     fids_n = [nodos[n].id() for n in a_borrar if n in nodos]
+    if fids_t:
+        escritura(capa_tramos).deleteFeatures(fids_t)
+    if fids_n:
+        escritura(capa_nodos).deleteFeatures(fids_n)
+    capa_nodos.triggerRepaint()
+    capa_tramos.triggerRepaint()
+    return len(fids_n), len(fids_t)
+
+
+def borrar_ids(
+    capa_nodos: QgsVectorLayer,
+    capa_tramos: QgsVectorLayer,
+    ids_tramos: Sequence[str],
+    ids_nodos: Sequence[str],
+) -> Tuple[int, int]:
+    """Borra esos tramos y esos nodos (por su campo `id`). (nodos, tramos)."""
+    tramos = _por_id(capa_tramos)
+    nodos = _por_id(capa_nodos)
+    fids_t = [tramos[t].id() for t in ids_tramos if t in tramos]
+    fids_n = [nodos[n].id() for n in ids_nodos if n in nodos]
     if fids_t:
         escritura(capa_tramos).deleteFeatures(fids_t)
     if fids_n:

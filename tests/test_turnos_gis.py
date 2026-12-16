@@ -20,6 +20,7 @@ if os.path.dirname(RAIZ) not in sys.path:
 from agroft_hidraulica.tests import dobles_qgis as D    # noqa: E402
 
 D.instalar()
+D.instalar_pyqt()      # compat importa qgis.PyQt: sin esto, sola no corría
 
 from agroft_hidraulica.core import turnos as nucleo             # noqa: E402
 from agroft_hidraulica.core.catalogo import Emisor, Tuberia     # noqa: E402
@@ -270,6 +271,51 @@ class TestPlanCompleto(unittest.TestCase):
         self.assertAlmostEqual(
             recorte.caudal_total_m3s() * 1000.0, plan.turnos[0].caudal_ls, places=9
         )
+
+
+class TestLeerTurnosDeLaCapa(unittest.TestCase):
+    """Los turnos editados a mano en QGIS se leen al abrir «Turnos de riego»."""
+
+    def _unidades(self):
+        return [nucleo.SectorRiego(id="SU-P01-S01", sector="S01", caudal_ls=5.0),
+                nucleo.SectorRiego(id="SU-P01-S02", sector="S02", caudal_ls=5.0),
+                nucleo.SectorRiego(id="SU-P02-S03", sector="S03", caudal_ls=5.0),
+                nucleo.SectorRiego(id="SU-P02-S04", sector="S04", caudal_ls=5.0)]
+
+    def test_de_area_regada_y_de_la_subunidad(self):
+        from agroft_hidraulica.gis import capas as capas_mod
+
+        area = D.Capa([c[0] for c in capas_mod.CAMPOS_SUBUNIDADES], "riego_subunidades")
+        fs = []
+        for uid, turno in (("SU-P01-S01", "T2"), ("SU-P01-S02", "")):
+            f = D.Feature(area.campos)
+            f["id"], f["turno"] = uid, turno
+            fs.append(f)
+        area.dataProvider().addFeatures(fs)
+        cuadro = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        sectores = capa_sectores([(1, "S02", cuadro, "T3"), (2, "S03", cuadro, "T1, T3"),
+                                  (3, "S04", cuadro, "Turno 4")])
+        unidades = self._unidades()
+        n = G.leer_turnos_de_unidades(unidades, area, sectores)
+        por_id = {u.id: u.turno for u in unidades}
+        self.assertEqual(por_id["SU-P01-S01"], 2)      # del área regada
+        self.assertEqual(por_id["SU-P01-S02"], 3)      # sin turno ahí: el de su subunidad
+        self.assertEqual(por_id["SU-P02-S03"], 0)      # «T1, T3»: no se sabe cuál
+        self.assertEqual(por_id["SU-P02-S04"], 4)
+        self.assertEqual(n, 3)
+
+    def test_sin_capas_no_pasa_nada(self):
+        unidades = self._unidades()
+        self.assertEqual(G.leer_turnos_de_unidades(unidades, None, None), 0)
+        self.assertTrue(all(u.turno == 0 for u in unidades))
+
+    def test_el_plan_respeta_los_numeros(self):
+        """T1, T2 y T4 escritos en la capa siguen siendo T1, T2 y T4."""
+        unidades = self._unidades()
+        plan = nucleo.planificar(unidades, asignacion={"SU-P01-S01": 1, "SU-P01-S02": 2,
+                                                       "SU-P02-S03": 4, "SU-P02-S04": 4})
+        self.assertEqual([t.numero for t in plan.turnos], [1, 2, 4])
+        self.assertEqual(plan.asignacion()["SU-P02-S03"], 4)
 
 
 if __name__ == "__main__":

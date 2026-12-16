@@ -2,7 +2,7 @@
 
 El replanteo lo decide `core.siembra`, que no depende de QGIS. Aquí se hace lo
 único que no tiene sentido reimplementar: **cortar cada línea de siembra contra
-el lindero con GEOS**, que es quien sabe de lotes cóncavos, con huecos y en
+el lindero con GEOS**, que es quien sabe de polígonos cóncavos, con huecos y en
 varias partes.
 
 Las plantas NO se prueban una a una contra el polígono. Serían cien mil pruebas
@@ -12,20 +12,23 @@ mirar en qué trozo cae cada planta, que es una comparación de números. En una
 finca de treinta hectáreas eso es la diferencia entre un segundo y varios
 minutos.
 
-Se siembran **uno, varios o todos** los sectores de una vez, y hay dos maneras
+Se siembran **una, varias o todas** las subunidades de una vez, y hay dos maneras
 de hacerlo:
 
 * **Rejilla continua**: un solo replanteo sobre el marco que envuelve a todos
-  los sectores elegidos, y cada sector se queda con el trozo que le toca. Las
-  filas siguen de largo de un sector al siguiente y solo las corta el lindero.
+  las subunidades elegidas, y cada subunidad se queda con el trozo que le toca.
+  Las filas siguen de largo de una subunidad a la siguiente y solo las corta el
+  lindero.
   Es lo que se ve en una plantación de palma: la calle es la misma y las plantas
   van en línea de punta a punta.
-* **Rejilla por sector**: cada uno replantea desde su propio lindero. Vale
-  cuando los sectores son lotes independientes, con caminos por medio, y cada
-  uno se siembra por su cuenta.
+* **Rejilla por subunidad**: cada una replantea desde su propio lindero. Vale
+  cuando las subunidades son independientes, con caminos por medio, y cada una
+  se siembra por su cuenta.
 """
 
 from __future__ import annotations
+
+from ..core.registro import silenciado
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -37,6 +40,7 @@ from ..core.sectorizar import a_local, angulo_de, marco_de
 from . import sectores as sectores_mod
 from .sectorizar import _vertices
 from .deshacer import escritura
+from .geometria_capa import partes_para
 
 #: Holgura al medir si una planta cae dentro de un trozo de línea. Un milímetro:
 #: por debajo de eso es ruido de coma flotante, y por encima se perderían
@@ -50,11 +54,11 @@ LARGO_MINIMO = 0.5
 
 @dataclass
 class Lote:
-    """Un sector listo para sembrar: dónde caben plantas y qué aporta él.
+    """Una subunidad lista para sembrar: dónde caben plantas y qué aporta.
 
     `geometria` ya viene encogida por el retiro, que es la superficie en la que
-    se puede plantar. `area_ha` es la del sector ENTERO, sin descontar el
-    retiro, porque es la que manda en la densidad: el hidrante riega el sector,
+    se puede plantar. `area_ha` es la de la subunidad ENTERA, sin descontar el
+    retiro, porque es la que manda en la densidad: el hidrante riega la subunidad,
     no solo la parte sembrada, y el caudal por hectárea se calcula sobre la
     misma superficie que luego se multiplica por las hectáreas del proyecto.
     """
@@ -85,7 +89,7 @@ class Resultado:
     lineas_escritas: int = 0
     plantas_escritas: int = 0
     mensajes: List[str] = field(default_factory=list)
-    #: plantas contadas en cada sector, por nombre
+    #: plantas contadas en cada subunidad, por nombre
     por_sector: Dict[str, int] = field(default_factory=dict)
 
     @property
@@ -94,7 +98,7 @@ class Resultado:
 
     @property
     def sectores(self) -> List[str]:
-        """Los sectores que de verdad recibieron plantas."""
+        """Las subunidades que de verdad recibieron plantas."""
         return [s for s, n in self.por_sector.items() if n > 0]
 
     @property
@@ -131,12 +135,12 @@ def _partes_lineales(geometria: Optional[QgsGeometry]) -> List[List[QgsPointXY]]
 
 
 def texto_de(feature: QgsFeature, campo: str) -> str:
-    """Un campo de texto del sector, vacío si no está o no se deja leer."""
+    """Un campo de texto de la subunidad, vacío si no está o no se deja leer."""
     return _texto(feature, campo)
 
 
 def retiro_de(feature: QgsFeature) -> float:
-    """El retiro guardado en el sector, 0 si no tiene."""
+    """El retiro guardado en la subunidad, 0 si no tiene."""
     return _numero(feature, "retiro_m")
 
 
@@ -155,7 +159,7 @@ def _numero(feature: QgsFeature, campo: str) -> float:
 
 
 def nombre_de(feature: QgsFeature) -> str:
-    """Cómo se llama el sector en las capas: su nombre, y si no, su id."""
+    """Cómo se llama la subunidad en las capas: su nombre, y si no, su id."""
     if feature is None:
         return ""
     return _texto(feature, "nombre") or _texto(feature, "id")
@@ -169,32 +173,32 @@ def preparar(
 ) -> Optional[Lote]:
     """Valida el lindero y le aplica el retiro. None si no queda nada que sembrar.
 
-    Lo que el sector traiga guardado manda sobre lo de la ventana: si en la capa
+    Lo que la subunidad traiga guardado manda sobre lo de la ventana: si en la capa
     dice que se retiran 3 m del lindero, es porque allí hay un dren o un camino,
     y eso no lo sabe quien teclea un número para toda la finca. La ventana
-    rellena lo que el sector no diga.
+    rellena lo que la subunidad no diga.
     """
     avisos = mensajes if mensajes is not None else []
     nombre = nombre_de(feature) if feature is not None else ""
     if feature is None:
-        avisos.append("No hay sector en el que sembrar.")
+        avisos.append("No hay subunidad en la que sembrar.")
         return None
     lote = feature.geometry()
     if lote is None or lote.isEmpty():
-        avisos.append(f"El sector {nombre or 'elegido'} no tiene geometría.")
+        avisos.append(f"La subunidad {nombre or 'elegida'} no tiene geometría.")
         return None
     lote = QgsGeometry(lote)
     if not lote.isGeosValid():
         arreglado = lote.makeValid()
         if arreglado is None or arreglado.isEmpty():
             avisos.append(
-                f"El lindero de {nombre or 'un sector'} no es válido y no se "
+                f"El lindero de {nombre or 'una subunidad'} no es válido y no se "
                 "pudo corregir."
             )
             return None
         lote = arreglado
         avisos.append(
-            f"El lindero de {nombre or 'un sector'} se cruzaba a sí mismo: se "
+            f"El lindero de {nombre or 'una subunidad'} se cruzaba a sí mismo: se "
             "corrigió antes de sembrar."
         )
 
@@ -208,8 +212,8 @@ def preparar(
             encogido = None
         if encogido is None or encogido.isEmpty() or encogido.area() <= 0:
             avisos.append(
-                f"Un retiro de {usado:g} m se come {nombre or 'el sector'} "
-                "entero: no queda superficie que sembrar."
+                f"Un retiro de {usado:g} m se come {nombre or 'la subunidad'} "
+                "entera: no queda superficie que sembrar."
             )
             return None
         lote = encogido
@@ -224,7 +228,7 @@ def preparar(
 
 
 def marco_del_lote(lote: Lote, origen, angulo: float):
-    """El rectángulo girado que envuelve al lote, en el sistema de la línea."""
+    """El rectángulo girado que envuelve a la subunidad, en el sistema de la línea."""
     contorno = _vertices(lote.geometria)
     if len(contorno) < 3:
         return None
@@ -246,16 +250,16 @@ def sembrar(
     retiro: float = 0.0,
     continua: bool = True,
 ) -> Resultado:
-    """Traza el marco dentro de los sectores y lo recorta contra sus linderos.
+    """Traza el marco dentro de las subunidades y lo recorta contra sus linderos.
 
     `sectores` es un registro o una lista de ellos; `linea`, los dos puntos de
     la línea de referencia, y `ct` los lleva del CRS en que vienen al de la capa
-    de sectores. `retiro` es el de la ventana, que solo se usa en los sectores
+    de subunidades. `retiro` es el de la ventana, que solo se usa en las subunidades
     que no traigan el suyo.
 
     Con `continua`, el replanteo se hace una sola vez sobre el marco que
-    envuelve a todos los sectores elegidos, de modo que las filas siguen
-    alineadas de uno a otro; sin él, cada sector replantea desde su lindero.
+    envuelve a todas las subunidades elegidas, de modo que las filas siguen
+    alineadas de una a otra; sin él, cada subunidad replantea desde su lindero.
     """
     res = Resultado()
     problemas = opciones.problemas()
@@ -263,14 +267,14 @@ def sembrar(
         res.mensajes.extend(problemas)
         return res
     if sectores is None:
-        res.mensajes.append("No hay sector en el que sembrar.")
+        res.mensajes.append("No hay subunidad en la que sembrar.")
         return res
     if isinstance(sectores, (list, tuple)):
         lista = list(sectores)
     else:
         lista = [sectores]
     if not lista:
-        res.mensajes.append("No se eligió ningún sector.")
+        res.mensajes.append("No se eligió ninguna subunidad.")
         return res
     if len(linea) < 2:
         res.mensajes.append("La línea de referencia necesita dos puntos.")
@@ -292,7 +296,7 @@ def sembrar(
         marco = marco_del_lote(lote, origen, angulo)
         if marco is None:
             res.mensajes.append(
-                f"No se pudo leer el contorno de {lote.nombre or 'un sector'}."
+                f"No se pudo leer el contorno de {lote.nombre or 'una subunidad'}."
             )
             continue
         marcos[id(lote)] = marco
@@ -300,14 +304,14 @@ def sembrar(
         return res
 
     # con rejilla continua la rejilla es la del conjunto, pero de ella solo se
-    # construye lo que cae en cada sector: el camino que hay entre dos lotes no
+    # construye lo que cae en cada subunidad: el camino que hay entre dos no
     # se replantea para tirarlo después
     base = nucleo.marco_union(list(marcos.values())) if continua else None
     total = sum(nucleo.cabida(m, opciones, base)[1] for m in marcos.values())
     if total > nucleo.MAX_PLANTAS:
         cuantos = len(marcos)
         res.mensajes.append(
-            (f"Entre los {cuantos} sectores salen " if cuantos > 1
+            (f"Entre las {cuantos} subunidades salen " if cuantos > 1
              else "El marco pedido da ")
             + f"{total:,} plantas".replace(",", " ")
             + f", por encima de las {nucleo.MAX_PLANTAS:,} que el dibujo".replace(",", " ")
@@ -331,19 +335,20 @@ def sembrar(
 
     if not res.lineas:
         res.mensajes.append(
-            "El marco no dejó ninguna línea dentro del sector. Revise las "
+            "El marco no dejó ninguna línea dentro de la subunidad. Revise las "
             "separaciones y la distancia al borde."
         )
     return res
 
 
 def _recortar(linea_plan, marco, lote: Lote, origen, angulo) -> List[LineaDibujada]:
-    """Corta una línea del replanteo contra el lindero de un lote."""
+    """Corta una línea del replanteo contra el lindero de una subunidad."""
     a, b = nucleo.extremos_en_mapa(linea_plan.v, marco, origen, angulo)
     completa = QgsGeometry.fromPolylineXY([QgsPointXY(*a), QgsPointXY(*b)])
     try:
         recortada = lote.geometria.intersection(completa)
     except Exception:  # noqa: BLE001 - una línea mala no tumba el marco
+        silenciado()
         return []
     salida = []
     for trozo in _partes_lineales(recortada):
@@ -385,23 +390,28 @@ def escribir(
 ) -> None:
     """Vuelca el resultado en las dos capas. Cada una es opcional.
 
-    Cada línea lleva su sector y su cultivo, que con varios sectores ya no son
+    Cada línea lleva su subunidad y su cultivo, que con varias subunidades ya no son
     los mismos para todas; `sector` solo se usa para las que vengan sin él.
     """
     if capa_lineas is not None and res.lineas:
         rasgos = []
         for i, linea in enumerate(res.lineas, start=1):
-            f = QgsFeature(capa_lineas.fields())
-            f.setGeometry(linea.geometria)
-            _poner(f, "id", f"{opciones.prefijo or 'L'}{i}")
-            _poner(f, "sector", linea.sector or sector)
-            _poner(f, "cultivo", linea.cultivo or opciones.cultivo)
-            _poner(f, "marco", opciones.marco)
-            _poner(f, "indice", linea.indice)
-            _poner(f, "largo_m", round(linea.largo, 3))
-            _poner(f, "sep_m", opciones.sep_plantas)
-            _poner(f, "plantas", len(linea.plantas))
-            rasgos.append(f)
+            # una línea que cruza un hueco de la subunidad sale en dos tramos; la capa
+            # es de líneas simples, así que van como L5a, L5b
+            partes = partes_para(linea.geometria, capa_lineas) or [linea.geometria]
+            for k, parte in enumerate(partes):
+                f = QgsFeature(capa_lineas.fields())
+                f.setGeometry(parte)
+                _poner(f, "id", f"{opciones.prefijo or 'L'}{i}"
+                       + (chr(97 + k) if len(partes) > 1 else ""))
+                _poner(f, "sector", linea.sector or sector)
+                _poner(f, "cultivo", linea.cultivo or opciones.cultivo)
+                _poner(f, "marco", opciones.marco)
+                _poner(f, "indice", linea.indice)
+                _poner(f, "largo_m", round(parte.length() if len(partes) > 1 else linea.largo, 3))
+                _poner(f, "sep_m", opciones.sep_plantas)
+                _poner(f, "plantas", len(linea.plantas))
+                rasgos.append(f)
         ok, _ = escritura(capa_lineas, deshacible=False).addFeatures(rasgos)
         res.lineas_escritas = len(rasgos) if ok else 0
         capa_lineas.updateExtents()

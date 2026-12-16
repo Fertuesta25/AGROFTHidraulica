@@ -279,7 +279,7 @@ class TestAlmacen(unittest.TestCase):
         siempre. Por eso se añaden desde el código en cada arranque.
         """
         cat = self.almacen.con_las_de_fabrica(CatalogoBombas())
-        self.assertEqual(len(cat.bombas), 63)
+        self.assertEqual(len(cat.bombas), 470)     # 63 Pedrollo, 406 Hidrostal y la motobomba
         self.almacen.anadir_bomba(cat, curva_de_ficha())
         leido, _avisos = self.almacen.cargar_bombas()
         self.assertEqual(
@@ -316,7 +316,8 @@ class TestAlmacen(unittest.TestCase):
         elegida = cat.buscar("F 32/160C")
         self.assertFalse(elegida.de_fabrica)
         self.assertAlmostEqual(elegida.h0(), 52.0, places=6)
-        self.assertEqual(len(cat.bombas), 63, "se duplicó el nombre")
+        self.assertEqual(len(cat.bombas), len(self.almacen.catalogos_de_fabrica()),
+                         "se duplicó el nombre")
 
     def test_un_archivo_corrupto_no_impide_seguir(self):
         with open(os.path.join(self.temporal, "bombas.json"), "w", encoding="utf-8") as fh:

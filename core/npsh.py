@@ -26,6 +26,7 @@ from typing import List, Optional
 # una sola gravedad para todo el plugin: si la potencia de la bomba usara 9.81 y
 # la pérdida de carga 9.80665, dos cálculos del mismo proyecto no cuadrarían
 from .hidraulica import G, RHO   # noqa: F401
+from .i18n import tr
 
 #: presión atmosférica al nivel del mar, en pascales
 P0 = 101325.0
@@ -54,6 +55,29 @@ def presion_vapor_kpa(temperatura_c: float = 20.0) -> float:
 
 def presion_vapor_mca(temperatura_c: float = 20.0) -> float:
     return presion_vapor_kpa(temperatura_c) * 1000.0 / (RHO * G)
+
+
+def atmosfera_de(red) -> tuple:
+    """(presión atmosférica, presión de vapor manométrica), en m, del sitio.
+
+    La altitud es la cota de la fuente de la red, la misma que usa el NPSH, y
+    la temperatura la del agua del proyecto. A nivel del mar y 20 °C,
+    (10.33, −10.09); a 3 000 m, (7.15, −6.91): la columna se separa antes.
+    """
+    altitud = 0.0
+    try:
+        fuentes = red.fuentes()
+        if fuentes and fuentes[0].cota:
+            altitud = max(0.0, min(6000.0, float(fuentes[0].cota)))
+    except (AttributeError, TypeError, ValueError):
+        altitud = 0.0
+    t = getattr(getattr(red, "parametros", None), "temperatura_agua", 20.0)
+    try:
+        t = float(t)
+    except (TypeError, ValueError):
+        t = 20.0
+    p_atm = presion_atmosferica_mca(altitud)
+    return p_atm, -(p_atm - presion_vapor_mca(t))
 
 
 @dataclass
@@ -93,13 +117,10 @@ class Cavitacion:
     def desglose(self) -> List[str]:
         """Cómo se llegó al NPSH disponible, término a término."""
         return [
-            f"Presión atmosférica a {self.altitud:.0f} m.s.n.m.: "
-            f"+{self.atmosferica:.2f} m",
-            f"Presión de vapor del agua a {self.temperatura:.0f} °C: "
-            f"−{self.vapor:.2f} m",
-            f"Altura de aspiración (eje sobre el nivel del agua): "
-            f"{-self.altura_succion:+.2f} m",
-            f"Pérdida de carga en la succión: −{self.perdida_succion:.2f} m",
+            tr("Presión atmosférica a {altitud:.0f} m.s.n.m.: +{atmosferica:.2f} m").format(altitud=self.altitud, atmosferica=self.atmosferica),
+            tr("Presión de vapor del agua a {temperatura:.0f} °C: −{vapor:.2f} m").format(temperatura=self.temperatura, vapor=self.vapor),
+            tr("Altura de aspiración (eje sobre el nivel del agua): {altura_succion:+.2f} m").format(altura_succion=-self.altura_succion),
+            tr("Pérdida de carga en la succión: −{perdida_succion:.2f} m").format(perdida_succion=self.perdida_succion),
             f"NPSH disponible: {self.npsh_disponible:.2f} m",
         ]
 
@@ -144,43 +165,30 @@ def comprobar(
 
     if not res.hay_dato:
         res.mensajes.append(
-            "La ficha no trae el NPSH requerido, así que no se puede comprobar "
-            f"la cavitación. El disponible en esta instalación es "
-            f"{res.npsh_disponible:.2f} m."
+            tr("La ficha no trae el NPSH requerido, así que no se puede comprobar la cavitación. El disponible en esta instalación es {res_npsh_disponibl:.2f} m.").format(res_npsh_disponibl=res.npsh_disponible)
         )
         return res
 
     if res.veredicto == "cavita":
         res.mensajes.append(
-            f"CAVITA: el NPSH disponible ({res.npsh_disponible:.2f} m) no llega "
-            f"al requerido ({res.npsh_requerido:.2f} m); faltan "
-            f"{-res.margen:.2f} m. Baje la bomba, acorte o engorde la succión, o "
-            "elija un modelo con menos NPSHr."
+            tr("CAVITA: el NPSH disponible ({res_npsh_disponibl:.2f} m) no llega al requerido ({res_npsh_requerido:.2f} m); faltan {res_margen:.2f} m. Baje la bomba, acorte o engorde la succión, o elija un modelo con menos NPSHr.").format(res_npsh_disponibl=res.npsh_disponible, res_npsh_requerido=res.npsh_requerido, res_margen=-res.margen)
         )
     elif res.veredicto == "justo":
         res.mensajes.append(
-            f"Margen justo: {res.margen:.2f} m entre el NPSH disponible "
-            f"({res.npsh_disponible:.2f} m) y el requerido "
-            f"({res.npsh_requerido:.2f} m). Se recomienda dejar al menos 0.5 m, "
-            "o un 30% del requerido, porque el NPSHr de catálogo corresponde a "
-            "una caída del 3% de la altura: ahí la bomba ya está cavitando un poco."
+            tr("Margen justo: {res_margen:.2f} m entre el NPSH disponible ({res_npsh_disponibl:.2f} m) y el requerido ({res_npsh_requerido:.2f} m). Se recomienda dejar al menos 0.5 m, o un 30% del requerido, porque el NPSHr de catálogo corresponde a una caída del 3% de la altura: ahí la bomba ya está cavitando un poco.").format(res_margen=res.margen, res_npsh_disponibl=res.npsh_disponible, res_npsh_requerido=res.npsh_requerido)
         )
     else:
         res.mensajes.append(
-            f"NPSH correcto: {res.npsh_disponible:.2f} m disponibles frente a "
-            f"{res.npsh_requerido:.2f} m requeridos ({res.margen:+.2f} m de margen)."
+            tr("NPSH correcto: {res_npsh_disponibl:.2f} m disponibles frente a {res_npsh_requerido:.2f} m requeridos ({res_margen:+.2f} m de margen).").format(res_npsh_disponibl=res.npsh_disponible, res_npsh_requerido=res.npsh_requerido, res_margen=res.margen)
         )
 
     if res.altitud >= 1500:
         res.mensajes.append(
-            f"A {res.altitud:.0f} m.s.n.m. la presión atmosférica aporta solo "
-            f"{res.atmosferica:.2f} m, frente a "
-            f"{presion_atmosferica_mca(0):.2f} m al nivel del mar."
+            tr("A {res_altitud:.0f} m.s.n.m. la presión atmosférica aporta solo {res_atmosferica:.2f} m, frente a {presion_atmosferic:.2f} m al nivel del mar.").format(res_altitud=res.altitud, res_atmosferica=res.atmosferica, presion_atmosferic=presion_atmosferica_mca(0))
         )
     if res.temperatura >= 28:
         res.mensajes.append(
-            f"Con el agua a {res.temperatura:.0f} °C la presión de vapor descuenta "
-            f"{res.vapor:.2f} m; a 20 °C serían {presion_vapor_mca(20):.2f} m."
+            tr("Con el agua a {res_temperatura:.0f} °C la presión de vapor descuenta {res_vapor:.2f} m; a 20 °C serían {presion_vapor_mca:.2f} m.").format(res_temperatura=res.temperatura, res_vapor=res.vapor, presion_vapor_mca=presion_vapor_mca(20))
         )
     return res
 

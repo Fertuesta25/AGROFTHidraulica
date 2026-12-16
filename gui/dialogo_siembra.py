@@ -1,18 +1,19 @@
 """La ventana del marco de plantación: qué se siembra, dónde y a qué distancias.
 
 Se abre con la línea de referencia ya dibujada, así que lo que queda por decir
-es en qué sectores se siembra, con qué marco y con qué distancias. Todo trae
+es en qué subunidades se siembra, con qué marco y con qué distancias. Todo trae
 valor de fábrica, de modo que se puede aceptar sin leer nada y salir algo
 razonable.
 
-Los sectores van en una lista con casillas, con el del primer clic ya marcado:
-sembrar la finca entera es un caso tan normal como sembrar un lote, y obligar a
+Las subunidades van en una lista con casillas, con la del primer clic ya
+marcada: sembrar el fundo entero es un caso tan normal como sembrar una
+subunidad, y obligar a
 repetir el gesto veinte veces sería la forma más segura de que nadie lo use.
 
 Enseña la cuenta antes de hacerla —«hasta 1 480 plantas en 37 líneas»— porque
 sembrar escribe miles de registros y verlo antes de aceptar evita la mitad de
 los deshacer. Va con «hasta» a propósito: es la cuenta de los marcos enteros, y
-un lote nunca llena su rectángulo.
+una subunidad nunca llena su rectángulo.
 
 El botón del tresbolillo equilátero está porque es la cuenta que todo el mundo
 hace a mano y casi nadie recuerda: la separación entre filas de un tresbolillo
@@ -42,12 +43,15 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..compat import buscar_enum, qt
+from .campo_azimut import CampoAzimut
 from ..core import siembra as sb
+from . import estilo
+from ..core.i18n import tr
 
 BOTON_OK = buscar_enum(QDialogButtonBox, "Ok")
 BOTON_CANCELAR = buscar_enum(QDialogButtonBox, "Cancel")
 
-#: Las dos maneras de repartir el replanteo entre varios sectores.
+#: Las dos maneras de repartir el replanteo entre varias subunidades.
 REJILLA_CONTINUA = "continua"
 REJILLA_POR_SECTOR = "por_sector"
 
@@ -67,14 +71,14 @@ AYUDA_MARCO = {
 
 AYUDA_REJILLA = {
     REJILLA_CONTINUA: (
-        "Un solo replanteo para todos los sectores elegidos: las filas siguen "
-        "de largo de uno a otro y solo las corta el lindero. Las distancias al "
+        "Un solo replanteo para todas las subunidades elegidas: las filas siguen "
+        "de largo de una a otra y solo las corta el lindero. Las distancias al "
         "borde se miden una vez, desde el borde del conjunto."
     ),
     REJILLA_POR_SECTOR: (
-        "Cada sector replantea desde su propio lindero, así que las distancias "
-        "al borde se miden en cada uno. Las filas pueden quedar desfasadas "
-        "entre sectores vecinos."
+        "Cada subunidad replantea desde su propio lindero, así que las distancias "
+        "al borde se miden en cada una. Las filas pueden quedar desfasadas "
+        "entre subunidades vecinas."
     ),
 }
 
@@ -100,7 +104,7 @@ def _marcable(texto: str, marcado: bool) -> QTableWidgetItem:
 
 
 class DialogoSiembra(QDialog):
-    """Sectores, marco, separaciones y distancias, con la cuenta a la vista."""
+    """Subunidades, marco, separaciones y distancias, con la cuenta a la vista."""
 
     def __init__(
         self,
@@ -112,21 +116,21 @@ class DialogoSiembra(QDialog):
         retiro: float = 0.0,
     ):
         super().__init__(padre)
-        self.setWindowTitle("Líneas y plantas del cultivo")
+        self.setWindowTitle(tr("Líneas y plantas del cultivo"))
         self.sectores: List[sb.SectorElegible] = list(sectores)
         base = opciones or sb.Opciones()
 
         raiz = QVBoxLayout(self)
         raiz.addWidget(QLabel(
-            "Marque los sectores que quiere sembrar. Todos comparten la "
-            "dirección que acaba de dibujar."
+            tr("Marque las subunidades que quiere sembrar. Todas comparten la "
+            "dirección que acaba de dibujar.")
         ))
         raiz.addWidget(self._tabla_sectores())
 
         fila = QHBoxLayout()
-        self.btn_todos = QPushButton("Todos")
+        self.btn_todos = QPushButton(tr("Todos"))
         self.btn_todos.clicked.connect(lambda: self._marcar_todos(True))
-        self.btn_ninguno = QPushButton("Ninguno")
+        self.btn_ninguno = QPushButton(tr("Ninguno"))
         self.btn_ninguno.clicked.connect(lambda: self._marcar_todos(False))
         fila.addWidget(self.btn_todos)
         fila.addWidget(self.btn_ninguno)
@@ -137,72 +141,68 @@ class DialogoSiembra(QDialog):
 
         form = QFormLayout()
 
-        self.spn_azimut = QDoubleSpinBox()
-        self.spn_azimut.setRange(0.0, 359.99)
-        self.spn_azimut.setDecimals(2)
-        self.spn_azimut.setSuffix(" °")
-        self.spn_azimut.setWrapping(True)
-        self.spn_azimut.setValue(round(float(azimut) % 360.0, 2))
+        self.spn_azimut = CampoAzimut(360.0)
+        self.spn_azimut.poner(azimut)
         self.spn_azimut.setToolTip(
-            "Azimut de la línea que acaba de dibujar, en grados desde el norte. "
+            tr("Azimut de la línea que acaba de dibujar, en grados desde el norte. "
             "Se puede corregir a mano: si sabe que las líneas van a 37°, "
-            "escribirlo vale más que cualquier pulso."
+            "escribirlo vale más que cualquier pulso.")
         )
-        form.addRow("Dirección (azimut)", self.spn_azimut)
+        form.addRow(tr("Dirección (azimut)"), self.spn_azimut)
 
         self.cmb_rejilla = QComboBox()
-        self.cmb_rejilla.addItem("Continua en todos los sectores", REJILLA_CONTINUA)
-        self.cmb_rejilla.addItem("Cada sector desde su lindero", REJILLA_POR_SECTOR)
-        form.addRow("Rejilla", self.cmb_rejilla)
+        self.cmb_rejilla.addItem("Continua en todas las subunidades", REJILLA_CONTINUA)
+        self.cmb_rejilla.addItem("Cada subunidad desde su lindero", REJILLA_POR_SECTOR)
+        form.addRow(tr("Rejilla"), self.cmb_rejilla)
 
         self.cmb_marco = QComboBox()
         for clave in sb.MARCOS:
             self.cmb_marco.addItem(sb.NOMBRE_MARCO[clave], clave)
         self._elegir(self.cmb_marco, base.marco)
-        form.addRow("Marco", self.cmb_marco)
+        form.addRow(tr("Marco"), self.cmb_marco)
 
-        self.spn_sep_lineas = self._metros(base.sep_lineas, "entre líneas de siembra")
-        form.addRow("Entre líneas", self.spn_sep_lineas)
-        self.spn_sep_plantas = self._metros(base.sep_plantas, "entre plantas de la fila")
-        form.addRow("Entre plantas", self.spn_sep_plantas)
+        self.spn_sep_lineas = self._metros(base.sep_lineas, tr("entre líneas de siembra"))
+        form.addRow(tr("Entre líneas"), self.spn_sep_lineas)
+        self.spn_sep_plantas = self._metros(base.sep_plantas, tr("entre plantas de la fila"))
+        form.addRow(tr("Entre plantas"), self.spn_sep_plantas)
 
         fila = QHBoxLayout()
-        self.btn_equilatero = QPushButton("Tresbolillo equilátero")
+        self.btn_equilatero = QPushButton(tr("Tresbolillo equilátero"))
         self.btn_equilatero.setToolTip(
-            "Pone la separación entre líneas en sen(60°) por la separación entre "
+            tr("Pone la separación entre líneas en sen(60°) por la separación entre "
             "plantas, que es lo que deja a cada planta a la misma distancia de "
-            "sus seis vecinas."
+            "sus seis vecinas.")
         )
         self.btn_equilatero.clicked.connect(self._equilatero)
         fila.addWidget(self.btn_equilatero)
         fila.addStretch()
         form.addRow("", fila)
 
-        self.spn_primera_linea = self._metros(base.primera_linea, "del borde a la primera línea")
-        form.addRow("A la primera línea", self.spn_primera_linea)
-        self.spn_primera_planta = self._metros(base.primera_planta, "del borde a la primera planta")
-        form.addRow("A la primera planta", self.spn_primera_planta)
+        self.spn_primera_linea = self._metros(base.primera_linea, tr("del borde a la primera línea"))
+        form.addRow(tr("A la primera línea"), self.spn_primera_linea)
+        self.spn_primera_planta = self._metros(base.primera_planta, tr("del borde a la primera planta"))
+        form.addRow(tr("A la primera planta"), self.spn_primera_planta)
 
-        self.spn_retiro = self._metros(retiro, "franja sin sembrar contra el lindero")
-        self.spn_retiro.setSpecialValueText("sin retiro")
+        self.spn_retiro = self._metros(retiro, tr("franja sin sembrar contra el lindero"))
+        self.spn_retiro.setSpecialValueText(tr("sin retiro"))
         self.spn_retiro.setToolTip(
-            "Franja que se deja sin sembrar contra el lindero, todo alrededor. "
-            "Los sectores que traigan retiro guardado usan el suyo: si en la "
-            "capa dice 3 m es porque allí hay un dren o un camino."
+            tr("Franja que se deja sin sembrar contra el lindero, todo alrededor. "
+            "Las subunidades que traigan retiro guardado usan el suyo: si en la "
+            "capa dice 3 m es porque allí hay un dren o un camino.")
         )
-        form.addRow("Retiro del borde", self.spn_retiro)
+        form.addRow(tr("Retiro del borde"), self.spn_retiro)
 
         self.txt_cultivo = QLineEdit(base.cultivo or cultivo)
-        self.txt_cultivo.setPlaceholderText("el de cada sector, si lo tiene")
+        self.txt_cultivo.setPlaceholderText(tr("el de cada subunidad, si lo tiene"))
         self.txt_cultivo.setToolTip(
-            "Vale para los sectores que no traigan cultivo guardado; los que lo "
-            "traigan conservan el suyo."
+            tr("Vale para las subunidades que no traigan cultivo guardado; las que lo "
+            "traigan conservan el suyo.")
         )
-        form.addRow("Cultivo", self.txt_cultivo)
+        form.addRow(tr("Cultivo"), self.txt_cultivo)
 
-        self.chk_lineas = QCheckBox("Dibujar las líneas de siembra")
+        self.chk_lineas = QCheckBox(tr("Dibujar las líneas de siembra"))
         self.chk_lineas.setChecked(True)
-        self.chk_plantas = QCheckBox("Dibujar las plantas")
+        self.chk_plantas = QCheckBox(tr("Dibujar las plantas"))
         self.chk_plantas.setChecked(True)
         form.addRow("", self.chk_lineas)
         form.addRow("", self.chk_plantas)
@@ -211,7 +211,7 @@ class DialogoSiembra(QDialog):
 
         self.lbl_ayuda = QLabel("")
         self.lbl_ayuda.setWordWrap(True)
-        self.lbl_ayuda.setStyleSheet("color:#475569")
+        self.lbl_ayuda.setStyleSheet(estilo.css("secundario"))
         raiz.addWidget(self.lbl_ayuda)
 
         self.lbl_cuenta = QLabel("")
@@ -239,7 +239,7 @@ class DialogoSiembra(QDialog):
 
     def _tabla_sectores(self) -> QTableWidget:
         self.tabla = QTableWidget(len(self.sectores), 4)
-        self.tabla.setHorizontalHeaderLabels(["Sector", "ha", "Cultivo", "Retiro"])
+        self.tabla.setHorizontalHeaderLabels([tr("Subunidad"), "ha", tr("Cultivo"), tr("Retiro")])
         self.tabla.verticalHeader().setVisible(False)
         self.tabla.verticalHeader().setDefaultSectionSize(21)
         self.tabla.setMaximumHeight(160)
@@ -331,8 +331,7 @@ class DialogoSiembra(QDialog):
         self.btn_equilatero.setEnabled(opciones.tresbolillo)
         self.cmb_rejilla.setEnabled(len(elegidos) > 1)
         self.lbl_elegidos.setText(
-            f"{len(elegidos)} de {len(self.sectores)} sector(es) · "
-            f"{self.area_ha:.2f} ha"
+            tr("{len_elegidos} de {len_self_sectores} subunidad(es) · {area_ha:.2f} ha").format(len_elegidos=len(elegidos), len_self_sectores=len(self.sectores), area_ha=self.area_ha)
         )
 
         fallos = opciones.problemas()
@@ -341,18 +340,17 @@ class DialogoSiembra(QDialog):
         if boton is not None:
             boton.setEnabled(bool(elegidos) and not fallos and hay_capa)
         if not elegidos:
-            self.lbl_cuenta.setText("<b>No hay ningún sector marcado.</b>")
+            self.lbl_cuenta.setText(tr("<b>No hay ninguna subunidad marcada.</b>"))
             return
         if fallos:
             self.lbl_cuenta.setText(f"<b>{fallos[0]}</b>")
             return
         if not hay_capa:
-            self.lbl_cuenta.setText("<b>No hay nada marcado para dibujar.</b>")
+            self.lbl_cuenta.setText(tr("<b>No hay nada marcado para dibujar.</b>"))
             return
 
         texto = (
-            f"Marco de {opciones.sep_plantas:g} × {opciones.sep_lineas:g} m: "
-            f"<b>{opciones.densidad_teorica:,.0f} plantas/ha</b>".replace(",", " ")
+            tr("Marco de {opciones_sep_plant:g} × {opciones_sep_linea:g} m: <b>{opciones_densidad:,.0f} plantas/ha</b>").format(opciones_sep_plant=opciones.sep_plantas, opciones_sep_linea=opciones.sep_lineas, opciones_densidad=opciones.densidad_teorica).replace(",", " ")
         )
         marcos = [s.marco for s in self.sectores if s.elegido and s.marco is not None]
         if marcos:
@@ -360,13 +358,12 @@ class DialogoSiembra(QDialog):
                 marcos, opciones, continua=self.continua()
             )
             texto += (
-                f". Hasta <b>{plantas:,} plantas</b>".replace(",", " ")
-                + f" en {lineas} línea(s); el recorte contra el lindero dejará menos."
+                tr(". Hasta <b>{plantas:,} plantas</b>").format(plantas=plantas).replace(",", " ")
+                + tr(" en {lineas} línea(s); el recorte contra el lindero dejará menos.").format(lineas=lineas)
             )
         elif self.area_ha > 0:
             texto += (
-                f". En {self.area_ha:.2f} ha serían unas "
-                f"<b>{opciones.densidad_teorica * self.area_ha:,.0f}</b> plantas.".replace(",", " ")
+                tr(". En {area_ha:.2f} ha serían unas <b>{opciones_densidad:,.0f}</b> plantas.").format(area_ha=self.area_ha, opciones_densidad=opciones.densidad_teorica * self.area_ha).replace(",", " ")
             )
         self.lbl_cuenta.setText(texto)
 
@@ -374,7 +371,7 @@ class DialogoSiembra(QDialog):
 
     @property
     def area_ha(self) -> float:
-        """Superficie de los sectores marcados."""
+        """Superficie de las subunidades marcadas."""
         return sum(s.area_ha for s in self.sectores if s.elegido)
 
     def elegidos(self) -> List[str]:
@@ -397,7 +394,7 @@ class DialogoSiembra(QDialog):
         return self.rejilla() == REJILLA_CONTINUA
 
     def azimut(self) -> float:
-        return self.spn_azimut.value()
+        return self.spn_azimut.exacto()
 
     def retiro(self) -> float:
         return self.spn_retiro.value()

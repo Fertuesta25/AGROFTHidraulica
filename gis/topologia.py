@@ -32,6 +32,7 @@ from qgis.core import (
 )
 
 from ..core import geometria as geo
+from ..core import zanja as zanja_mod
 from ..core.red import Red, TipoNodo, TipoTramo, TIPOS_FUENTE
 from .deshacer import escritura
 
@@ -139,7 +140,7 @@ def _indice(capa: QgsVectorLayer) -> QgsSpatialIndex:
 
 
 def tramo_bajo(
-    capa_tramos: QgsVectorLayer, punto: geo.Punto, tolerancia: float
+    capa_tramos: QgsVectorLayer, punto: geo.Punto, tolerancia: float, indice=None
 ) -> Optional[QgsFeature]:
     """Tramo más cercano al punto, si está dentro de la tolerancia.
 
@@ -147,7 +148,19 @@ def tramo_bajo(
     larga puede estar muy lejos de la línea misma; por eso se piden varios
     candidatos y la distancia se mide luego sobre la geometría real.
     """
-    return _mas_cercano(capa_tramos, punto, tolerancia, linea=True)
+    return _mas_cercano(capa_tramos, punto, tolerancia, linea=True, indice=indice)
+
+
+def indice_de(capa) -> Optional[QgsSpatialIndex]:
+    """El índice espacial de la capa, para reutilizarlo mientras no cambie.
+
+    Construirlo recorre la capa entera: en el resaltado bajo el cursor, que
+    se pide a cada movimiento del ratón, eso era casi todo el tiempo.
+    """
+    try:
+        return _indice(capa)
+    except (AttributeError, RuntimeError):
+        return None
 
 
 def nodo_bajo(
@@ -168,12 +181,13 @@ def mas_cercano_con_distancia(capa, punto, linea: bool = True):
     return _mas_cercano(capa, punto, float("inf"), linea, con_distancia=True)
 
 
-def _mas_cercano(capa, punto, tolerancia, linea: bool, con_distancia: bool = False):
+def _mas_cercano(capa, punto, tolerancia, linea: bool, con_distancia: bool = False,
+                 indice=None):
     vacio = (None, None) if con_distancia else None
     if capa is None:
         return vacio
     try:
-        candidatos = _indice(capa).nearestNeighbor(QgsPointXY(*punto), 8)
+        candidatos = (indice or _indice(capa)).nearestNeighbor(QgsPointXY(*punto), 8)
     except (AttributeError, RuntimeError):
         candidatos = []
     if not candidatos:
@@ -366,7 +380,7 @@ def corte_sugerido(
     y partir en un extremo no parte nada. Por eso el enganche de partir es otro,
     y solo mira **puntos que están sobre esta misma tubería**:
 
-      · el **cruce** con otra tubería o con el lindero de un sector, que es
+      · el **cruce** con otra tubería o con el lindero de una subunidad, que es
         donde de verdad hace falta el nodo: una línea que cruza a otra sin nodo
         en el cruce no está conectada, aunque en el mapa se vean tocarse;
       · un **nodo suelto** que quedó encima de la línea sin ser suyo —cortar
@@ -469,8 +483,21 @@ def partir_tramo(
     tipo_nodo: str = TipoNodo.UNION.value,
     numerador: Optional[Numerador] = None,
     minimo: float = 0.05,
+    nodo_existente: Optional[str] = None,
+    reusar: bool = True,
 ) -> ResultadoTopologia:
     """Inserta un nodo en el punto dado y parte el tramo en dos.
+
+    `reusar=False` crea siempre un nodo nuevo, aunque haya otro en el punto:
+    es lo que hace falta cuando ese otro es de otra tubería que va al lado
+    (dos portalaterales que salen juntos del mismo hidrante, cada uno con su
+    válvula).
+
+    Si en el punto de corte ya hay un nodo (uno que quedó encima de la línea
+    sin ser su extremo), se parte ahí y se usa ESE nodo: crear otro encima
+    dejaría dos nodos en el mismo sitio, y lo que colgaba del viejo seguiría
+    sin conectar. `nodo_existente` lo fuerza; si no se da, se busca a menos
+    de `minimo` del corte.
 
     Es lo que hace falta para colgar un hidrante, una válvula o un lateral de
     una tubería ya dibujada: en EPANET no existe la conexión «a media línea»,
@@ -503,8 +530,35 @@ def partir_tramo(
             "contrario."
         )
 
+    extremos = {str(_valor(f, "nodo_ini", "")), str(_valor(f, "nodo_fin", ""))}
+    existente = None
+    if nodo_existente:
+        if str(nodo_existente) in extremos:
+            return res.fallo(f"{nodo_existente} ya es un extremo de {id_tramo}.")
+        existente = nodos.get(str(nodo_existente))
+    elif reusar:
+        for cand in _cerca_de(capa_nodos, corte, minimo):
+            q = _punto(cand.geometry())
+            if q is not None and geo.distancia(q, corte) <= minimo \
+                    and str(_valor(cand, "id", "")) not in extremos:
+                existente = cand
+                break
+    if existente is not None:
+        q = _punto(existente.geometry())
+        if q is not None:
+            corte = q                     # el tramo termina justo en el nodo
+            s = _abscisa(pts, corte)
+
     primera, segunda = geo.recortar(pts, s), _resto(pts, s)
+    if existente is not None and _punto(existente.geometry()) is not None:
+        primera = list(primera[:-1]) + [corte]
+        segunda = [corte] + list(segunda[1:])
     num = numerador or Numerador(capa_nodos, capa_tramos)
+
+    if existente is not None:
+        nid = str(_valor(existente, "id", ""))
+        return _partir_con(capa_nodos, capa_tramos, f, id_tramo, nid, primera, segunda,
+                           num, res, nuevo=False)
 
     # --- nodo nuevo --------------------------------------------------------
     nid = num.nuevo("N")
@@ -521,7 +575,13 @@ def partir_tramo(
     if not (ok and agregados):
         return res.fallo("No se pudo crear el nodo de la derivación.")
     res.nodos_creados = 1
+    return _partir_con(capa_nodos, capa_tramos, f, id_tramo, nid, primera, segunda, num, res,
+                       nuevo=True)
 
+
+def _partir_con(capa_nodos, capa_tramos, f, id_tramo, nid, primera, segunda, num, res,
+                nuevo: bool) -> ResultadoTopologia:
+    """Las dos mitades del tramo, unidas en el nodo `nid` (nuevo o ya existente)."""
     # --- segunda mitad -----------------------------------------------------
     tid = num.nuevo(_prefijo(_valor(f, "id", "T")))
     copia = _copiar(f, capa_tramos.fields(), id_nuevo=tid)
@@ -553,11 +613,207 @@ def partir_tramo(
     res.ok = True
     res.ids = [nid, id_tramo, tid]
     res.mensajes.append(
-        f"Tramo {id_tramo} partido en el nodo {nid}: "
-        f"{geo.longitud(primera):.2f} m + {geo.longitud(segunda):.2f} m "
+        f"Tramo {id_tramo} partido en el nodo {nid}"
+        + ("" if nuevo else " (el que ya estaba encima)")
+        + f": {geo.longitud(primera):.2f} m + {geo.longitud(segunda):.2f} m "
         f"(la segunda mitad es el tramo {tid})."
     )
     return res
+
+
+# ---------------------------------------------------------------------------
+# nodos encima de una tubería sin partirla
+# ---------------------------------------------------------------------------
+
+#: Tramos que NO se parten: una bomba o una válvula son un elemento entre dos
+#: nodos y no tienen «en medio». Todo lo demás es tubería.
+_NO_PARTIBLES = {TipoTramo.BOMBA.value, TipoTramo.VALVULA.value}
+
+
+@dataclass(frozen=True)
+class NodoEncima:
+    """Un nodo que está sobre una tubería sin ser uno de sus extremos."""
+
+    nodo: str
+    tramo: str
+    abscisa: float          # m desde el inicio del tramo
+    distancia: float        # m de la línea
+
+
+def _rumbo_en(pts: Sequence[geo.Punto], q: geo.Punto) -> Optional[float]:
+    """Rumbo (0-180) del segmento de la línea más cercano a q."""
+    mejor, rumbo = None, None
+    for a, b in zip(pts, pts[1:]):
+        _p, d = geo.punto_mas_cercano_en([a, b], q)
+        if mejor is None or d < mejor:
+            mejor, rumbo = d, zanja_mod.rumbo(a, b)
+    return rumbo
+
+
+def _tramos_por_nodo(capa_tramos: QgsVectorLayer) -> Dict[str, list]:
+    """{nodo: [(tipo, "ini"|"fin", rumbo saliendo del nodo)]} de toda la capa."""
+    salida: Dict[str, list] = {}
+    for t in capa_tramos.getFeatures():
+        tipo = str(_valor(t, "tipo", "") or "")
+        pts = _puntos(t.geometry())
+        for campo, rol in (("nodo_ini", "ini"), ("nodo_fin", "fin")):
+            nid = str(_valor(t, campo, "") or "")
+            if not nid:
+                continue
+            r = None
+            if len(pts) >= 2:
+                r = (zanja_mod.rumbo(pts[0], pts[1]) if rol == "ini"
+                     else zanja_mod.rumbo(pts[-1], pts[-2]))
+            salida.setdefault(nid, []).append((tipo, rol, r))
+    return salida
+
+
+def nodos_sobre_tramos(capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer,
+                       tolerancia: float = 0.05, minimo: float = 0.05,
+                       solo_conexiones: bool = True,
+                       paralelos: Optional[List[NodoEncima]] = None) -> List[NodoEncima]:
+    """Nodos dibujados sobre una tubería que no está partida en ellos.
+
+    En el mapa se ven conectados, pero en EPANET una tubería solo se une a la
+    red por sus extremos: lo que cuelga de ese nodo (un hidrante, un ramal) se
+    queda sin agua. Es la causa más común de «nodos no conectados a la fuente»
+    cuando la matriz se dibujó de un tirón y las derivaciones después.
+
+    Con `solo_conexiones` (desde la 0.99) quedan fuera los que son de otra
+    tubería que va al lado, por la misma zanja (ver `core.zanja`): una matriz
+    junto al portalateral, con sus uniones y los finales de los laterales
+    vecinos encima. Esos van a `paralelos`, si se pasa una lista.
+    """
+    if capa_nodos is None or capa_tramos is None:
+        return []
+    try:
+        indice = _indice(capa_nodos)
+    except (AttributeError, RuntimeError):
+        return []
+    del_nodo = _tramos_por_nodo(capa_tramos) if solo_conexiones else {}
+    salida: List[NodoEncima] = []
+    for t in capa_tramos.getFeatures():
+        if str(_valor(t, "tipo", "")) in _NO_PARTIBLES:
+            continue
+        pts = _puntos(t.geometry())
+        if len(pts) < 2:
+            continue
+        total = geo.longitud(pts)
+        if total <= 2 * minimo:
+            continue
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        caja = QgsRectangle(min(xs) - tolerancia, min(ys) - tolerancia,
+                            max(xs) + tolerancia, max(ys) + tolerancia)
+        extremos = {str(_valor(t, "nodo_ini", "")), str(_valor(t, "nodo_fin", ""))}
+        tid = str(_valor(t, "id", ""))
+        for fid in indice.intersects(caja):
+            n = capa_nodos.getFeature(fid)
+            nid = str(_valor(n, "id", "") or "")
+            if not nid or nid in extremos:
+                continue
+            q = _punto(n.geometry())
+            if q is None:
+                continue
+            _sobre, d = geo.punto_mas_cercano_en(pts, q)
+            if d > tolerancia:
+                continue
+            s = _abscisa(pts, q)
+            if s <= minimo or s >= total - minimo:
+                continue                  # está en un extremo: no es «en medio»
+            encima = NodoEncima(nid, tid, s, d)
+            if solo_conexiones and not zanja_mod.falta_conexion(
+                    str(_valor(t, "tipo", "") or ""), str(_valor(n, "tipo", "") or ""),
+                    del_nodo.get(nid, []), _rumbo_en(pts, q)):
+                if paralelos is not None:
+                    paralelos.append(encima)
+                continue
+            salida.append(encima)
+    salida.sort(key=lambda e: (e.tramo, e.abscisa))
+    return salida
+
+
+def partir_en_nodos_encima(capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer,
+                           tolerancia: float = 0.05) -> ResultadoTopologia:
+    """Parte cada tubería en los nodos que tiene encima, usando esos nodos.
+
+    Se parte del final hacia el inicio: `partir_tramo` deja la primera mitad
+    con el id original, así que los nodos que quedan por cortar siguen estando
+    en ese mismo tramo.
+    """
+    total = ResultadoTopologia(ok=True)
+    encima = nodos_sobre_tramos(capa_nodos, capa_tramos, tolerancia)
+    if not encima:
+        return total
+    num = Numerador(capa_nodos, capa_tramos)
+    por_tramo: Dict[str, List[NodoEncima]] = {}
+    for e in encima:
+        por_tramo.setdefault(e.tramo, []).append(e)
+    for tid, lista in por_tramo.items():
+        partes = []
+        for e in sorted(lista, key=lambda e: -e.abscisa):
+            punto = _punto(capa_nodos.getFeature(_fid_de(capa_nodos, e.nodo)).geometry())
+            if punto is None:
+                continue
+            r = partir_tramo(capa_nodos, capa_tramos, tid, punto, numerador=num,
+                             nodo_existente=e.nodo)
+            if r.ok:
+                total.tramos_creados += r.tramos_creados
+                total.tramos_modificados += r.tramos_modificados
+                partes.append(e.nodo)
+            else:
+                total.mensajes.extend(r.mensajes)
+        if partes:
+            total.ids.append(tid)
+            total.mensajes.append(
+                f"{tid} partido en {', '.join(reversed(partes))}, que estaban encima sin "
+                "conectar.")
+    return total
+
+
+def _fid_de(capa, nid: str) -> int:
+    for f in capa.getFeatures():
+        if str(_valor(f, "id", "")) == nid:
+            return f.id()
+    return -1
+
+
+def nodo_para_conectar(
+    capa_nodos: QgsVectorLayer,
+    capa_tramos: QgsVectorLayer,
+    punto: geo.Punto,
+    tolerancia: float,
+    tipo_nodo: str = TipoNodo.HIDRANTE.value,
+) -> ResultadoTopologia:
+    """El nodo de la red en ese punto, partiendo la tubería si hace falta.
+
+    Para colgar algo nuevo (un portalateral) de la red ya dibujada: si en el
+    punto hay un nodo se usa ese; si el punto cae a media tubería, la tubería
+    se parte allí (en EPANET no hay conexiones a media línea). Sin nada cerca,
+    `ok` queda en falso, sin mensajes: no es un error, solo que no hay a qué
+    conectarse. `ids[0]` es el nodo y, si se partió, siguen los dos tramos.
+    """
+    res = ResultadoTopologia()
+    tol_nodo = max(tolerancia, 0.06)
+    f = nodo_bajo(capa_nodos, punto, tol_nodo)
+    if f is not None:
+        nid = str(_valor(f, "id", "") or "")
+        if nid:
+            # una unión pasa a ser la cabecera; un tanque o una válvula, no
+            idx = capa_nodos.fields().indexOf("tipo")
+            if idx >= 0 and str(_valor(f, "tipo", "")) == TipoNodo.UNION.value \
+                    and tipo_nodo != TipoNodo.UNION.value:
+                escritura(capa_nodos).changeAttributeValues({f.id(): {idx: tipo_nodo}})
+                res.mensajes.append(f"El nodo {nid} pasa de unión a {tipo_nodo}.")
+            res.ok = True
+            res.ids = [nid]
+            return res
+    t = tramo_bajo(capa_tramos, punto, tolerancia)
+    if t is None:
+        return res
+    tid = str(_valor(t, "id", "") or "")
+    if not tid:
+        return res
+    return partir_tramo(capa_nodos, capa_tramos, tid, punto, tipo_nodo=tipo_nodo)
 
 
 def _abscisa(polilinea: Sequence[geo.Punto], punto: geo.Punto) -> float:
@@ -744,7 +1000,7 @@ def repetir_cadena(
 
     La dirección por defecto es la del tramo que alimenta el lateral —el
     portalateral—, de modo que las copias avanzan a lo largo de él. Si se pasa
-    un sector, cada copia se recorta a su lindero, que es lo que hace utilizable
+    una subunidad, cada copia se recorta a su lindero, que es lo que hace utilizable
     la herramienta en parcelas que no son rectángulos.
     """
     res = ResultadoTopologia()
@@ -898,7 +1154,7 @@ def _una_copia(
         dentro = geo.recortar_al_poligono(traza, poligono, retiro)
         limite = geo.longitud(dentro)
         if limite <= tolerancia:
-            return res.fallo("La copia queda fuera del sector: no se creó.")
+            return res.fallo("La copia queda fuera de la subunidad: no se creó.")
 
     # --- nodos --------------------------------------------------------------
     equivalencia = {ids_nodos[0]: ancla}
@@ -946,7 +1202,7 @@ def _una_copia(
         nuevos_tramos.append(copia)
         actual = siguiente
     if not nuevos_tramos:
-        return res.fallo("La copia no conservó ningún tramo dentro del sector.")
+        return res.fallo("La copia no conservó ningún tramo dentro de la subunidad.")
     ok, _ = escritura(capa_tramos).addFeatures(nuevos_tramos)
     if not ok:
         return res.fallo("El proveedor rechazó los tramos de la copia.")
@@ -980,7 +1236,7 @@ def _traza(red, orden, ids_nodos, nodos, dx, dy) -> List[geo.Punto]:
     """Traza de la copia como la línea que une sus nodos, ya desplazada.
 
     Se mide de nodo a nodo, no vértice a vértice, para que la abscisa con la
-    que se decide qué nodos entran en el sector y la longitud recortada estén
+    que se decide qué nodos entran en la subunidad y la longitud recortada estén
     medidas sobre la misma línea.
     """
     puntos: List[geo.Punto] = []

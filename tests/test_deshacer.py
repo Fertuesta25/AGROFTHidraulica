@@ -189,6 +189,41 @@ class TestEnlace(unittest.TestCase):
         self.nodos.pila.undo()
         self.assertEqual(ids(self.tramos), ["T1"])
 
+    def test_salir_de_qgis_con_la_capa_ya_borrada(self):
+        """QGIS borra las capas antes de descargar el plugin.
+
+        Desconectar entonces una señal de la capa muerta tumbaba QGIS con un
+        access violation. Al avisar la capa de que se borra, el enlace la
+        suelta, y al descargar ya no la toca.
+        """
+        from dobles_qgis import SenalSimple
+
+        tocadas = []
+        for capa in (self.nodos, self.tramos):
+            capa.willBeDeleted = SenalSimple()
+        self._dibujar(1)
+        for capa in (self.nodos, self.tramos):
+            # a partir de aquí, cualquier señal de la capa «revienta»
+            capa.willBeDeleted.emit()
+
+            class Muerta:
+                def __getattr__(self, nombre, capa=capa):
+                    tocadas.append(capa.name())
+                    raise AssertionError("se tocó una capa borrada")
+
+            capa.beforeRollBack = capa.afterRollBack = Muerta()
+        self.assertEqual(self.enlace._grupos, [])
+        self.enlace.olvidar()
+        self.assertEqual(tocadas, [])
+
+    def test_una_capa_borrada_no_estorba_a_las_demas(self):
+        self.nodos.willBeDeleted = __import__('dobles_qgis').SenalSimple()
+        self._dibujar(1)
+        self.nodos.willBeDeleted.emit()
+        self.assertEqual(self.enlace._grupos, [])
+        self.assertNotIn(id(self.nodos.pila), self.enlace._conectadas)
+        self.assertIn(id(self.tramos.pila), self.enlace._conectadas)
+
     def test_editar_encima_de_un_paso_deshecho_lo_olvida(self):
         """La pila descarta el paso deshecho; su índice vuelve con otro comando.
 

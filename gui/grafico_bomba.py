@@ -22,6 +22,7 @@ from qgis.PyQt.QtGui import QBrush, QFont, QPainter, QPen, QPolygonF
 from qgis.PyQt.QtWidgets import QWidget
 
 from . import lienzo as lz
+from ..core.i18n import tr
 
 MARGEN_IZQ = 54
 MARGEN_DER = 14
@@ -83,11 +84,11 @@ class LienzoBomba(QWidget):
         c = self.curva
         if c is None or c.vacia:
             return []
-        paneles = [Panel("Altura (m)", 0.0, self._techo_altura(), peso=1.6, pintar=self._altura)]
+        paneles = [Panel(tr("Altura (m)"), 0.0, self._techo_altura(), peso=1.6, pintar=self._altura)]
         if c.rendimientos:
             techo = max(e for _, e in c.rendimientos) * 100.0
             paneles.append(
-                Panel("Rendimiento (%)", 0.0, max(10.0, techo * 1.15), peso=0.9,
+                Panel(tr("Rendimiento (%)"), 0.0, max(10.0, techo * 1.15), peso=0.9,
                       pintar=self._rendimiento)
             )
         if c.npshr or self.npsh_disponible is not None:
@@ -96,7 +97,7 @@ class LienzoBomba(QWidget):
                 valores.append(self.npsh_disponible)
             techo = max(valores) if valores else 1.0
             paneles.append(
-                Panel("NPSH (m)", 0.0, max(1.0, techo * 1.2), peso=0.9, pintar=self._npsh)
+                Panel(tr("NPSH (m)"), 0.0, max(1.0, techo * 1.2), peso=0.9, pintar=self._npsh)
             )
         return paneles
 
@@ -121,7 +122,7 @@ class LienzoBomba(QWidget):
             pintor.setPen(QPen(lz.TEXTO))
             pintor.drawText(
                 self.rect(), lz.alineacion("AlignCenter"),
-                "Escriba los puntos de la ficha para ver la curva."
+                tr("Escriba los puntos de la ficha para ver la curva.")
             )
             pintor.end()
             return
@@ -159,7 +160,7 @@ class LienzoBomba(QWidget):
             pintor.drawText(
                 QRectF(0, y - 8, MARGEN_IZQ - 6, 16),
                 lz.alineacion("AlignRight") | lz.alineacion("AlignVCenter"),
-                lz.formatear(valor),
+                tr(lz.formatear(valor)),
             )
         for q_ls in lz.pasos(0.0, q_max * 1000.0, 6):
             x = self._x(panel, q_ls / 1000.0, q_max)
@@ -170,7 +171,7 @@ class LienzoBomba(QWidget):
                 pintor.drawText(
                     QRectF(x - 40, marco.bottom() + 4, 80, 14),
                     lz.alineacion("AlignHCenter"),
-                    lz.formatear(q_ls),
+                    tr(lz.formatear(q_ls)),
                 )
         pintor.setPen(QPen(lz.EJE, 1))
         pintor.drawLine(marco.bottomLeft(), marco.bottomRight())
@@ -181,7 +182,7 @@ class LienzoBomba(QWidget):
         pintor.drawText(
             QRectF(marco.left() + 4, marco.top() - 14, marco.width(), 14),
             lz.alineacion("AlignLeft"),
-            panel.titulo,
+            tr(panel.titulo),
         )
         if ultimo:
             pintor.setFont(QFont(self.font().family(), 7))
@@ -189,7 +190,7 @@ class LienzoBomba(QWidget):
             pintor.drawText(
                 QRectF(marco.left(), marco.bottom() + 18, marco.width(), 14),
                 lz.alineacion("AlignHCenter"),
-                "caudal (L/s)",
+                tr("caudal (L/s)"),
             )
 
     # -- las tres series ---------------------------------------------------
@@ -282,7 +283,7 @@ class LienzoBomba(QWidget):
                 QRectF(panel.marco.left() + 4, panel.marco.bottom() - 15,
                        panel.marco.width() - 8, 13),
                 lz.alineacion("AlignLeft"),
-                "franja verde: 70–120% del caudal del BEP",
+                tr("franja verde: 70–120% del caudal del BEP"),
             )
 
     def _npsh(self, pintor, panel: Panel, q_max: float):
@@ -351,17 +352,17 @@ class LienzoBomba(QWidget):
         ancho = 62
         x = min(punto.x() + 4, panel.marco.right() - ancho)
         pintor.drawText(
-            QRectF(x, punto.y() - 14, ancho, 13), lz.alineacion("AlignLeft"), texto
+            QRectF(x, punto.y() - 14, ancho, 13), lz.alineacion("AlignLeft"), tr(texto)
         )
 
 
 def resumen_html(curva, velocidad: float = 1.0, punto=None) -> str:
     """Las cifras de la curva en una línea, para un QLabel."""
     if curva is None or curva.vacia:
-        return "Sin curva."
+        return tr("Sin curva.")
     partes = [
         f"cierre <b>{curva.h0() * velocidad ** 2:.1f} m</b>",
-        f"caudal máximo <b>{curva.q_max() * velocidad * 1000:.1f} L/s</b>",
+        tr("caudal máximo <b>{curva_q_max_veloci:.1f} L/s</b>").format(curva_q_max_veloci=curva.q_max() * velocidad * 1000),
         f"<b>{len(curva.puntos)}</b> punto(s)",
     ]
     bep = curva.bep(velocidad)

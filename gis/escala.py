@@ -10,6 +10,8 @@ peor que no avisar.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 from typing import Optional, Tuple
 
 from qgis.core import (
@@ -62,6 +64,7 @@ def factor_de_crs(crs, punto: Optional[QgsPointXY]) -> Optional[float]:
         a = ct.transform(punto)
         b = ct.transform(QgsPointXY(punto.x() + PATRON, punto.y()))
     except Exception:  # noqa: BLE001 - un aviso nunca puede impedir trabajar
+        silenciado()
         return None
     return nucleo.factor_de_escala(PATRON, ((a.x(), a.y()), (b.x(), b.y())))
 

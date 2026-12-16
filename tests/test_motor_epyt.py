@@ -169,7 +169,8 @@ class TestLosAvisosDeEpanetLleganAlPanel(unittest.TestCase):
             res = ep_mod.simular(red)
         self.assertTrue(res.ok, res.mensajes)
         self.assertTrue(
-            any(m.startswith("WARNING") and "valve" in m.lower() for m in res.mensajes),
+            any(m.startswith("WARNING") and ("valve" in m.lower() or "fcv" in m.lower())
+                for m in res.mensajes),
             res.mensajes,
         )
         self.assertAlmostEqual(red.tramos["T2"].caudal_m3s, 0.005, places=6)
@@ -201,6 +202,9 @@ class TestLaRedSinNudos(unittest.TestCase):
 
     def test_dos_depositos_unidos_dan_el_caudal_de_la_formula(self):
         red = red_dos_depositos()
+        # la fórmula de comparación es Hazen-Williams, con la longitud mayorada
+        red.parametros.metodo_perdida = "HW"
+        red.parametros.incluir_perdidas_locales = True
         with _solo_epyt():
             res = ep_mod.simular(red)
         self.assertTrue(res.ok, res.mensajes)
@@ -224,11 +228,66 @@ class TestEpytNoCierraQgis(unittest.TestCase):
         def _sale(*_a, **_k):
             raise SystemExit(1)
 
-        with _solo_epyt(), mock.patch.object(epyt, "epanet", _sale):
+        # por el camino de epyt de verdad, no el de su biblioteca directa
+        with _solo_epyt(), mock.patch.object(epyt, "epanet", _sale), \
+                mock.patch.object(ep_mod, "EPYT_DIRECTO", False):
             res = ep_mod.simular(red_con_valvula(TipoValvula.PRV, 20.0))
         self.assertFalse(res.ok)
         self.assertTrue(any("Fallo del motor epyt" in m for m in res.mensajes),
                         res.mensajes)
+
+
+@unittest.skipUnless(HAY_EPYT and ep_mod.biblioteca_epyt(), "epyt no está instalado")
+class TestBibliotecaDirecta(unittest.TestCase):
+    """La biblioteca de epyt por ctypes da lo mismo que epyt, sin importarlo."""
+
+    def _los_dos(self, hacer_red):
+        with _solo_epyt():
+            directo = hacer_red()
+            r1 = ep_mod.simular(directo)
+            with mock.patch.object(ep_mod, "EPYT_DIRECTO", False):
+                con_epyt = hacer_red()
+                r2 = ep_mod.simular(con_epyt)
+        return directo, r1, con_epyt, r2
+
+    def test_mismos_resultados(self):
+        for hacer in (lambda: red_con_valvula(TipoValvula.PRV, 20.0), red_dos_depositos):
+            a, r1, b, r2 = self._los_dos(hacer)
+            self.assertTrue(r1.ok and r2.ok, (r1.mensajes, r2.mensajes))
+            # epyt devuelve los valores en precisión simple; la biblioteca, en
+            # doble: difieren en la sexta cifra (1e-6 m en 43 m)
+            for nid, n in a.nodos.items():
+                self.assertAlmostEqual(n.presion, b.nodos[nid].presion, places=4)
+                self.assertAlmostEqual(n.carga, b.nodos[nid].carga, places=4)
+            for tid, t in a.tramos.items():
+                self.assertAlmostEqual(t.caudal_m3s, b.tramos[tid].caudal_m3s, places=8)
+                if t.velocidad is not None:
+                    self.assertAlmostEqual(t.velocidad, b.tramos[tid].velocidad, places=5)
+
+    def test_el_error_llega_igual(self):
+        a, r1, _b, r2 = self._los_dos(lambda: red_dos_depositos(prv_pegada=True))
+        self.assertFalse(r1.ok)
+        self.assertTrue(any("219" in m and "V1" in m for m in r1.mensajes), r1.mensajes)
+
+    def test_no_importa_epyt(self):
+        """Lo que se ahorra: importar epyt cuesta 11 s la primera vez en Windows."""
+        import subprocess
+        import textwrap
+
+        codigo = textwrap.dedent(f"""
+            import sys
+            sys.path.insert(0, {os.path.dirname(RAIZ)!r})
+            sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})
+            from unittest import mock
+            from agroft_hidraulica.core import epanet as ep
+            import test_motor_epyt as t
+            with t._solo_epyt():
+                r = ep.simular(t.red_con_valvula(t.TipoValvula.PRV, 20.0))
+            print(r.ok, "epyt" in sys.modules, "matplotlib" in sys.modules)
+        """)
+        salida = subprocess.run([sys.executable, "-c", codigo], capture_output=True,
+                                text=True, timeout=120)
+        self.assertEqual(salida.stdout.split(), ["True", "False", "False"], salida.stderr)
 
 
 class TestCapturaPorHilo(unittest.TestCase):

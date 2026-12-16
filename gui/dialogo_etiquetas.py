@@ -31,6 +31,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..compat import buscar_enum, qt
 from ..core import etiquetas as et
+from ..core.i18n import tr
 
 BOTON_OK = buscar_enum(QDialogButtonBox, "Ok")
 BOTON_CANCELAR = buscar_enum(QDialogButtonBox, "Cancel")
@@ -41,14 +42,14 @@ class DialogoEtiquetas(QDialog):
 
     def __init__(self, padre, opciones: Optional[et.Opciones] = None):
         super().__init__(padre)
-        self.setWindowTitle("Etiquetas y sentido del flujo")
+        self.setWindowTitle(tr("Etiquetas y sentido del flujo"))
         base = opciones or et.Opciones()
 
         raiz = QVBoxLayout(self)
         raiz.addWidget(
             QLabel(
-                "Se aplican a las capas del grupo <b>Resultados</b>. Las capas de "
-                "diseño se quedan como están."
+                tr("Se aplican a las capas del grupo <b>Resultados</b>. Las capas de "
+                "diseño se quedan como están.")
             )
         )
 
@@ -70,22 +71,22 @@ class DialogoEtiquetas(QDialog):
         self.spn_tamano.setSingleStep(0.5)
         self.spn_tamano.setSuffix(" pt")
         self.spn_tamano.setValue(float(base.tamano))
-        form.addRow("Tamaño de letra", self.spn_tamano)
+        form.addRow(tr("Tamaño de letra"), self.spn_tamano)
 
-        self.chk_halo = QCheckBox("Halo blanco alrededor del texto")
+        self.chk_halo = QCheckBox(tr("Halo blanco alrededor del texto"))
         self.chk_halo.setChecked(bool(base.halo))
         self.chk_halo.setToolTip(
-            "Sin halo, un número oscuro desaparece en cuanto cae sobre un camino "
-            "claro o sobre la sombra de una palma."
+            tr("Sin halo, un número oscuro desaparece en cuanto cae sobre un camino "
+            "claro o sobre la sombra de una palma.")
         )
         form.addRow("", self.chk_halo)
 
-        self.chk_flechas = QCheckBox("Ver el sentido del flujo con una flecha")
+        self.chk_flechas = QCheckBox(tr("Ver el sentido del flujo con una flecha"))
         self.chk_flechas.setChecked(bool(base.flechas))
         self.chk_flechas.setToolTip(
-            "Una punta de flecha en el medio de cada tramo, como el «Flow arrow» "
+            tr("Una punta de flecha en el medio de cada tramo, como el «Flow arrow» "
             "de EPANET. Va en su propia capa del grupo, encima de la vista que "
-            "esté mirando, y solo en los tramos con caudal."
+            "esté mirando, y solo en los tramos con caudal.")
         )
         form.addRow("", self.chk_flechas)
         raiz.addLayout(form)

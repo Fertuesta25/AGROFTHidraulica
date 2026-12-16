@@ -73,14 +73,14 @@ class TestCeleridad(unittest.TestCase):
 class TestFormulas(unittest.TestCase):
 
     def test_joukowsky(self):
-        self.assertAlmostEqual(ar.joukowsky(400.0, 1.5), 400 * 1.5 / 9.81)
+        self.assertAlmostEqual(ar.joukowsky(400.0, 1.5), 400 * 1.5 / ar.G)
 
     def test_michaud(self):
-        self.assertAlmostEqual(ar.michaud(1000.0, 1.5, 10.0), 2 * 1000 * 1.5 / (9.81 * 10))
+        self.assertAlmostEqual(ar.michaud(1000.0, 1.5, 10.0), 2 * 1000 * 1.5 / (ar.G * 10))
 
     def test_mendiluce_caso_de_libro(self):
         # L = 1000, v = 1.5, Hm = 50 → Hm/L = 0.05 → C = 1; K = 1.5
-        esperado = 1.0 + 1.5 * 1000 * 1.5 / (9.81 * 50)
+        esperado = 1.0 + 1.5 * 1000 * 1.5 / (ar.G * 50)
         self.assertAlmostEqual(ar.tiempo_parada_mendiluce(1000, 1.5, 50), esperado)
 
     def test_mendiluce_coeficientes_de_tabla(self):
@@ -129,6 +129,33 @@ class TestEscenarios(unittest.TestCase):
         solver_mod.resolver(red)
         self.assertEqual(ar.conduccion(red, "B"), ["I1", "I2"])
 
+    def test_atraviesa_el_cabezal(self):
+        """Caso real (uva, 48 ha): bomba, cabezal (GPV) y matriz. La conducción
+        se cortaba en el cabezal y salía «No hay conducción que analizar»."""
+        from core.red import TipoValvula
+        red = red_bombeo()
+        red.add_nodo(Nodo("C", TipoNodo.UNION, 3, 0, 100.0))
+        red.tramos["I1"].nodo_ini = "C"
+        red.add_tramo(Tramo("CAB1", TipoTramo.VALVULA, "B", "C", 1.0,
+                            valvula=TipoValvula.GPV, etiqueta="Cabezal de riego",
+                            diametro_valvula=100.0,
+                            curva_valvula=[(0.0, 0.0), (12.0, 8.0), (30.0, 40.0)]))
+        solver_mod.resolver(red)
+        self.assertEqual(ar.conduccion(red, "B"), ["I1", "I2"])
+        maniobras = [e.maniobra for e in ar.analizar(red)]
+        self.assertIn("parada de la bomba P", maniobras)
+        self.assertIn("cierre de válvula al final", maniobras)
+
+    def test_otra_valvula_si_corta(self):
+        from core.red import TipoValvula
+        red = red_bombeo()
+        red.add_nodo(Nodo("C", TipoNodo.UNION, 3, 0, 100.0))
+        red.tramos["I1"].nodo_ini = "C"
+        red.add_tramo(Tramo("V", TipoTramo.VALVULA, "B", "C", 1.0,
+                            valvula=TipoValvula.PRV, consigna=30.0, diametro_valvula=100.0))
+        solver_mod.resolver(red)
+        self.assertEqual(ar.conduccion(red, "B"), [])
+
     def test_parada_de_bomba_con_mendiluce(self):
         red = red_bombeo()
         solver_mod.resolver(red)
@@ -143,9 +170,9 @@ class TestEscenarios(unittest.TestCase):
         a = ar.celeridad(PVC110)
         self.assertAlmostEqual(e.celeridad, a)
         if t < 2000.0 / a:
-            self.assertAlmostEqual(e.sobrepresion, a * v / 9.81)
+            self.assertAlmostEqual(e.sobrepresion, a * v / ar.G)
         else:
-            self.assertAlmostEqual(e.sobrepresion, 2000.0 * v / (9.81 * t))
+            self.assertAlmostEqual(e.sobrepresion, 2000.0 * v / (ar.G * t))
 
     def test_cierre_rapido_es_joukowsky_y_lento_michaud(self):
         red = red_bombeo()
@@ -154,10 +181,10 @@ class TestEscenarios(unittest.TestCase):
         v = red.tramos["I1"].velocidad
         rapido = [e for e in ar.analizar(red, 1.0) if e.maniobra.startswith("cierre")][0]
         self.assertTrue(rapido.rapido)
-        self.assertAlmostEqual(rapido.sobrepresion, a * v / 9.81)
+        self.assertAlmostEqual(rapido.sobrepresion, a * v / ar.G)
         lento = [e for e in ar.analizar(red, 60.0) if e.maniobra.startswith("cierre")][0]
         self.assertFalse(lento.rapido)
-        self.assertAlmostEqual(lento.sobrepresion, 2 * 1000 * v / (9.81 * 60))
+        self.assertAlmostEqual(lento.sobrepresion, 2 * 1000 * v / (ar.G * 60))
         self.assertAlmostEqual(lento.largo_critico, a * 60 / 2)
 
     def test_la_serie_mezcla_celeridades_por_tiempo_de_viaje(self):

@@ -24,8 +24,20 @@ un paso del plugin en una capa, hace lo mismo en las otras que tocó ese paso.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Tuple
+
+from ..compat import vivo
+
+try:                                     # Qt 6: QtGui; Qt 5: QtWidgets
+    from qgis.PyQt.QtGui import QUndoCommand
+except ImportError:                      # pragma: no cover - según la versión
+    try:
+        from qgis.PyQt.QtWidgets import QUndoCommand
+    except ImportError:
+        QUndoCommand = None
 
 
 def _es_capa(capa) -> bool:
@@ -48,7 +60,7 @@ class Escritura:
     atributo, y volcar los resultados de mil nodos dejaría mil Ctrl+Z.
     """
 
-    def __init__(self, capa, en_paso: bool = False, titulo: str = "AGROFT Hidráulica"):
+    def __init__(self, capa, en_paso: bool = False, titulo: str = "AGROFT Riego"):
         self.capa = capa
         self.en_paso = en_paso
         self.titulo = titulo
@@ -77,18 +89,93 @@ class Escritura:
         """
         lista = list(features)
         ok = True
-        with self._comando():
-            for f in lista:
-                ok = bool(self.capa.addFeature(f)) and ok
+        # con cientos de elementos (los emisores de un portalateral), la señal
+        # de cada alta se calla y se avisa al final: `dataChanged` hace además
+        # que QGIS rehaga su índice de enganche con todo lo nuevo
+        callar = len(lista) >= self.MUCHOS and hasattr(self.capa, "blockSignals")
+        antes = self.capa.blockSignals(True) if callar else None
+        try:
+            with self._comando():
+                for f in lista:
+                    ok = bool(self.capa.addFeature(f)) and ok
+        finally:
+            if callar:
+                self.capa.blockSignals(bool(antes))
+                _avisar_cambios(self.capa)
         return ok, lista
+
+    #: A partir de cuántos valores se escriben con las señales de la capa en
+    #: silencio. Cada valor escrito en el búfer emite una señal que QGIS
+    #: atiende (tabla de atributos, enganche, repintado): con miles de tramos
+    #: eso era la mayor parte del tiempo. Se callan durante la escritura y al
+    #: final se avisa una sola vez.
+    MUCHOS = 300
+
+    #: A partir de cuántos valores se escribe por el proveedor con un comando
+    #: de deshacer propio (ver `_ComandoProveedor`).
+    MASIVO = 1000
 
     def changeAttributeValues(self, cambios: Dict[int, Dict[int, object]]) -> bool:
         ok = True
-        with self._comando():
-            for fid, valores in cambios.items():
-                for indice, valor in valores.items():
-                    ok = bool(self.capa.changeAttributeValue(fid, indice, valor)) and ok
+        total = sum(len(v) for v in cambios.values())
+        callar = total >= self.MUCHOS and hasattr(self.capa, "blockSignals")
+        antes = self.capa.blockSignals(True) if callar else None
+        try:
+            with self._comando():
+                if total >= self.MASIVO:
+                    cambios = self._por_el_proveedor(cambios)
+                for fid, valores in cambios.items():
+                    for indice, valor in valores.items():
+                        ok = bool(self.capa.changeAttributeValue(fid, indice, valor)) and ok
+        finally:
+            if callar:
+                self.capa.blockSignals(bool(antes))
+                _avisar_cambios(self.capa)
         return ok
+
+    def _por_el_proveedor(self, cambios: Dict[int, Dict[int, object]]):
+        """Escribe por el proveedor lo que se puede; devuelve lo que no.
+
+        En el búfer, QGIS crea un comando de deshacer por valor, y deshacer un
+        paso con miles crece con el cuadrado: 4 000 valores tardaban 2 s y
+        30 000 más de un minuto. Lo que no tiene nada pendiente en el búfer
+        (ni es un elemento nuevo o borrado, ni tiene ese campo editado) se
+        escribe de golpe en el proveedor con un comando propio en la misma
+        pila, que guarda los valores de antes: Ctrl+Z, rehacer y «Descartar
+        ediciones» siguen funcionando, y deshacer cuesta lo mismo que escribir.
+        """
+        capa = self.capa
+        try:
+            pila = capa.undoStack()
+            proveedor = capa.dataProvider()
+            bufer = capa.editBuffer()
+            pendientes = bufer.changedAttributeValues() if bufer is not None else {}
+            nuevos = set(bufer.addedFeatures()) if bufer is not None else set()
+            borrados = set(bufer.deletedFeatureIds()) if bufer is not None else set()
+        except (AttributeError, RuntimeError, TypeError):
+            return cambios
+        if QUndoCommand is None or pila is None or not hasattr(pila, "push") \
+                or not _puede_cambiar_atributos(proveedor):
+            return cambios
+        directos, resto = {}, {}
+        for fid, valores in cambios.items():
+            ocupados = set(pendientes.get(fid, {}) or {})
+            if fid < 0 or fid in nuevos or fid in borrados or ocupados & set(valores):
+                resto[fid] = valores
+            else:
+                directos[fid] = valores
+        if not directos:
+            return cambios
+        viejos = _valores_actuales(proveedor, directos)
+        if viejos is None:
+            return cambios
+        comando = _ComandoProveedor(capa, directos, viejos, self.titulo)
+        _COMANDOS_VIVOS.append(comando)
+        del _COMANDOS_VIVOS[:-50]
+        pila.push(comando)
+        if not comando.ok:
+            return cambios
+        return resto
 
     def changeGeometryValues(self, cambios) -> bool:
         ok = True
@@ -186,6 +273,161 @@ def paso(titulo: str, enlace: Optional["EnlaceDeshacer"] = None):
         _pasos.pop()
 
 
+#: Los últimos comandos propios: la pila los posee, pero un envoltorio de
+#: Python que nadie referencia podría recogerse antes de tiempo.
+_COMANDOS_VIVOS: List[object] = []
+
+
+def _puede_cambiar_atributos(proveedor) -> bool:
+    try:
+        from qgis.core import QgsVectorDataProvider
+
+        bandera = getattr(QgsVectorDataProvider, "ChangeAttributeValues", None)
+        if bandera is None:
+            from qgis.core import Qgis
+
+            bandera = Qgis.VectorProviderCapability.ChangeAttributeValues
+        return bool(proveedor.capabilities() & bandera)
+    except Exception:  # noqa: BLE001 - sin poder saberlo, por el búfer
+        silenciado()
+        return False
+
+
+def _valores_actuales(proveedor, cambios) -> Optional[Dict[int, Dict[int, object]]]:
+    """Los valores que tienen ahora esos campos de esos elementos."""
+    try:
+        from qgis.core import QgsFeatureRequest
+
+        from ..compat import buscar_enum
+
+        indices = sorted({i for v in cambios.values() for i in v})
+        peticion = QgsFeatureRequest().setFilterFids(list(cambios))
+        sin_geom = buscar_enum(QgsFeatureRequest, "NoGeometry")
+        if sin_geom is not None:
+            peticion.setFlags(sin_geom)
+        peticion.setSubsetOfAttributes(indices)
+        viejos = {}
+        for f in proveedor.getFeatures(peticion):
+            atributos = f.attributes()
+            viejos[f.id()] = {i: atributos[i] for i in cambios.get(f.id(), {})}
+        if len(viejos) != len(cambios):
+            return None
+        return viejos
+    except Exception:  # noqa: BLE001 - sin los de antes no hay deshacer
+        silenciado()
+        return None
+
+
+if QUndoCommand is not None:
+
+    class _ComandoProveedor(QUndoCommand):
+        """Valores escritos en el proveedor, con los de antes para deshacer."""
+
+        def __init__(self, capa, nuevos, viejos, texto):
+            super().__init__(texto)
+            self._capa = capa
+            self._nuevos = nuevos
+            self._viejos = viejos
+            self.ok = True
+
+        def _poner(self, valores):
+            capa = self._capa
+            if not vivo(capa):
+                return
+            try:
+                self.ok = bool(capa.dataProvider().changeAttributeValues(valores))
+            except (RuntimeError, TypeError):
+                self.ok = False
+                return
+            _avisar_cambios(capa)
+
+        def redo(self):
+            self._poner(self._nuevos)
+
+        def undo(self):
+            self._poner(self._viejos)
+else:                                    # pragma: no cover
+    _ComandoProveedor = None
+
+
+def _avisar_cambios(capa) -> None:
+    """Lo que QGIS habría oído valor a valor, dicho una vez al final."""
+    for nombre in ("layerModified", "dataChanged"):
+        senal = getattr(capa, nombre, None)
+        if senal is None:
+            continue
+        try:
+            senal.emit()
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+    try:
+        capa.triggerRepaint()
+    except (AttributeError, RuntimeError):
+        pass
+
+
+class EscrituraResultados:
+    """Escribe resultados del cálculo sin pasar por el búfer si no hace falta.
+
+    Presión, caudal, velocidad y pérdidas no son ediciones del usuario: se
+    rehacen en cada cálculo y no tiene sentido deshacerlas una a una. Por el
+    búfer de edición, además, cada valor es un comando de deshacer y una señal
+    de QGIS, y con 9 000 tramos y diez campos eran cien mil: el cálculo y el
+    predimensionado se quedaban congelados decenas de segundos.
+
+    Así que van directo al proveedor, en una sola llamada, salvo lo que el
+    búfer ya tenga pendiente para ese mismo elemento y campo (un elemento
+    recién dibujado y sin guardar, o un valor que el usuario editó a mano):
+    eso va al búfer, porque si no el valor del búfer taparía al nuevo.
+    """
+
+    def __init__(self, capa):
+        self.capa = capa
+
+    def _pendientes(self):
+        """{fid: {índices}} de lo que el búfer tiene sin guardar; None si no se sabe."""
+        try:
+            eb = self.capa.editBuffer()
+        except (AttributeError, RuntimeError):
+            return None
+        if eb is None:
+            return None
+        pendientes: Dict[int, set] = {}
+        try:
+            for fid, valores in eb.changedAttributeValues().items():
+                pendientes.setdefault(fid, set()).update(valores.keys())
+            for fid in eb.addedFeatures().keys():
+                pendientes[fid] = None          # todo el elemento vive en el búfer
+        except (AttributeError, RuntimeError, TypeError):
+            return None
+        return pendientes
+
+    def changeAttributeValues(self, cambios: Dict[int, Dict[int, object]]) -> bool:
+        if not cambios:
+            return True
+        if not en_edicion(self.capa):
+            return self.capa.dataProvider().changeAttributeValues(cambios)
+        pendientes = self._pendientes()
+        if pendientes is None:
+            # un QGIS (o un doble) que no deja mirar el búfer: como antes
+            return Escritura(self.capa, titulo="Resultados del cálculo").changeAttributeValues(cambios)
+        al_proveedor: Dict[int, Dict[int, object]] = {}
+        al_bufer: Dict[int, Dict[int, object]] = {}
+        for fid, valores in cambios.items():
+            ocupados = pendientes.get(fid, set()) if fid in pendientes else set()
+            for indice, valor in valores.items():
+                if ocupados is None or indice in ocupados or fid < 0:
+                    al_bufer.setdefault(fid, {})[indice] = valor
+                else:
+                    al_proveedor.setdefault(fid, {})[indice] = valor
+        ok = True
+        if al_proveedor:
+            ok = bool(self.capa.dataProvider().changeAttributeValues(al_proveedor)) and ok
+        if al_bufer:
+            ok = Escritura(self.capa, titulo="Resultados del cálculo").changeAttributeValues(al_bufer) and ok
+        return ok
+
+
 def escritura(capa, deshacible: bool = True):
     """Dónde escribir.
 
@@ -219,6 +461,7 @@ def _mismo(a, b) -> bool:
 
         return sip.unwrapinstance(a) == sip.unwrapinstance(b)
     except Exception:  # noqa: BLE001  sin sip (las pruebas) o no envuelto
+        silenciado()
         return False
 
 
@@ -240,10 +483,16 @@ class EnlaceDeshacer:
     def __init__(self):
         # [(capa, pila, índice tras el paso, comando del paso)]
         self._grupos: List[List[Tuple[object, object, int, object]]] = []
-        self._conectadas: Dict[int, Tuple[object, object]] = {}
+        # id(pila) -> (capa, pila, función conectada a indexChanged)
+        self._conectadas: Dict[int, Tuple[object, object, object]] = {}
         self._propagando = False
         self._revirtiendo = False
-        self._senales: List[Tuple[object, object]] = []
+        # (capa, nombre de la señal, función): la señal se pide a la capa al
+        # desconectar, y solo si la capa sigue viva. Guardar la señal ya ligada
+        # y desconectarla después de que QGIS borró la capa cierra QGIS en seco
+        # (access violation en QObject::disconnect), que es lo que pasaba al
+        # salir de QGIS: borra las capas antes de descargar los complementos.
+        self._senales: List[Tuple[object, str, object]] = []
 
     def enlazar(self, capas) -> None:
         grupo = []
@@ -292,20 +541,43 @@ class EnlaceDeshacer:
             self._al_cambiar(pila, indice)
 
         pila.indexChanged.connect(al_cambiar)
-        self._conectadas[clave] = (pila, al_cambiar)
+        self._conectadas[clave] = (capa, pila, al_cambiar)
         # «Descartar ediciones» deshace toda la pila de una capa; eso no es
         # un Ctrl+Z y no debe arrastrar a las demás
-        for senal, valor in (("beforeRollBack", True), ("afterRollBack", False)):
-            s = getattr(capa, senal, None)
+        for nombre, valor in (("beforeRollBack", True), ("afterRollBack", False)):
+            s = getattr(capa, nombre, None)
             if s is not None:
                 def marcar(*_args, v=valor):
                     self._revirtiendo = v
 
                 try:
                     s.connect(marcar)
-                    self._senales.append((s, marcar))
+                    self._senales.append((capa, nombre, marcar))
                 except (RuntimeError, TypeError, AttributeError):
                     pass
+        # Cuando QGIS borra la capa (al quitarla, al cerrar el proyecto o al
+        # salir) se la olvida sin desconectar nada: sus conexiones mueren con
+        # ella, y tocarla ya muerta es lo que tumba a QGIS. `vivo()` no basta:
+        # una capa que QGIS creó al abrir el proyecto no avisa a sip al morir.
+        for nombre in ("willBeDeleted", "destroyed"):
+            s = getattr(capa, nombre, None)
+            if s is None:
+                continue
+            def soltar(*_a, c=capa, p=pila):
+                self._soltar_capa(c, p)
+
+            try:
+                s.connect(soltar)
+                self._senales.append((capa, nombre, soltar))
+            except (RuntimeError, TypeError, AttributeError):
+                pass
+
+    def _soltar_capa(self, capa, pila) -> None:
+        """La capa va a desaparecer: fuera de todo, sin tocarla."""
+        self._conectadas.pop(id(pila), None)
+        self._senales = [e for e in self._senales if e[0] is not capa]
+        self._grupos = [g for g in self._grupos
+                        if all(x[0] is not capa and x[1] is not pila for x in g)]
 
     def _al_cambiar(self, pila, indice: int) -> None:
         if self._propagando or self._revirtiendo:
@@ -346,15 +618,19 @@ class EnlaceDeshacer:
 
     def olvidar(self) -> None:
         """Suelta las pilas. Se llama al descargar el plugin."""
-        for pila, funcion in self._conectadas.values():
+        for capa, pila, funcion in list(self._conectadas.values()):
+            if not (vivo(capa) and vivo(pila)):
+                continue
             try:
                 pila.indexChanged.disconnect(funcion)
             except (RuntimeError, TypeError):
                 pass
-        for senal, funcion in self._senales:
+        for capa, nombre, funcion in list(self._senales):
+            if not vivo(capa):
+                continue
             try:
-                senal.disconnect(funcion)
-            except (RuntimeError, TypeError):
+                getattr(capa, nombre).disconnect(funcion)
+            except (RuntimeError, TypeError, AttributeError):
                 pass
         self._senales.clear()
         self._conectadas.clear()

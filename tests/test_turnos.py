@@ -184,6 +184,64 @@ class TestReparto(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestObjetivo(unittest.TestCase):
+    """Cuántos turnos dar según lo que se busque."""
+
+    def setUp(self):
+        self.seis = [sector(f"S{i}", 5.0, t=3.0) for i in range(1, 7)]
+
+    def test_por_caudal_es_lo_de_siempre(self):
+        self.assertEqual(T.elegir_turnos(self.seis, T.OBJETIVO_CAUDAL, caudal_max=10.0), (0, []))
+
+    def test_menor_caudal_llena_la_jornada(self):
+        # 3 h por turno en 20 h: caben 6 turnos, uno por sector, 5 L/s
+        n, textos = T.elegir_turnos(self.seis, T.OBJETIVO_MENOR_CAUDAL, caudal_max=10.0,
+                                    jornada=20.0)
+        self.assertEqual(n, 6)
+        self.assertIn("5.00 L/s", textos[0])
+        # en 12 h caben 4 turnos, pero con 4 la punta sigue en 10 L/s (dos turnos
+        # de dos sectores): a igual punta, menos turnos, que riegan menos horas
+        n, _t = T.elegir_turnos(self.seis, T.OBJETIVO_MENOR_CAUDAL, caudal_max=10.0,
+                                jornada=12.0)
+        self.assertEqual(n, 3)
+
+    def test_aviso_de_bomba_lejana_por_rendimiento_perdido(self):
+        from agroft_hidraulica.core.bomba import CurvaBomba
+
+        # curva plana cerca del mejor punto: alejarse en caudal cuesta poco
+        plana = CurvaBomba(puntos=[(0.0, 40.0), (0.010, 35.0), (0.030, 20.0)],
+                           rendimientos=[(0.005, 0.70), (0.013, 0.72), (0.025, 0.70)])
+        n, textos = T.elegir_turnos(self.seis, T.OBJETIVO_BOMBA, plana, jornada=20.0)
+        self.assertNotIn("Ningún reparto", textos[0])
+        # bomba muy grande: el mejor punto está muy por encima de toda la red
+        grande = CurvaBomba(puntos=[(0.0, 40.0), (0.2, 35.0), (0.4, 20.0)],
+                            rendimientos=[(0.05, 0.30), (0.2, 0.75), (0.35, 0.60)])
+        n, textos = T.elegir_turnos(self.seis, T.OBJETIVO_BOMBA, grande, jornada=20.0)
+        self.assertIn("la bomba parece grande", textos[0])
+
+    def test_mejor_rendimiento_de_la_bomba(self):
+        from agroft_hidraulica.core.bomba import CurvaBomba
+
+        curva = CurvaBomba(puntos=[(0.0, 40.0), (0.010, 35.0), (0.020, 25.0)],
+                           rendimientos=[(0.004, 0.55), (0.010, 0.72), (0.016, 0.60)])
+        n, textos = T.elegir_turnos(self.seis, T.OBJETIVO_BOMBA, curva, caudal_max=0.0,
+                                    jornada=20.0)
+        # el mejor punto está en 10 L/s: tres turnos de dos sectores
+        self.assertEqual(n, 3)
+        self.assertIn("mejor rendimiento", textos[0])
+        sin = CurvaBomba(puntos=[(0.0, 40.0), (0.020, 25.0)])
+        n, textos = T.elegir_turnos(self.seis, T.OBJETIVO_BOMBA, sin, jornada=20.0)
+        self.assertEqual(n, 0)
+        self.assertIn("rendimientos", textos[0])
+
+    def test_si_nada_cabe_se_reparte_como_siempre(self):
+        largos = [sector(f"S{i}", 5.0, t=15.0) for i in range(1, 4)]
+        n, textos = T.elegir_turnos(largos, T.OBJETIVO_MENOR_CAUDAL, caudal_max=4.0,
+                                    jornada=10.0)
+        self.assertEqual(n, 0)
+        self.assertIn("Ningún número de turnos", textos[0])
+
+
 class TestReloj(unittest.TestCase):
     def test_formato(self):
         self.assertEqual(T.formato_hora(5.0), "05:00")
@@ -518,6 +576,33 @@ class TestPodar(unittest.TestCase):
         self.assertEqual(sorted(recorte.nodos), sorted(red.nodos))
         self.assertEqual(sorted(recorte.tramos), sorted(red.tramos))
 
+    def test_la_punta_de_matriz_sin_sectores_no_queda_suelta(self):
+        """La matriz sigue más allá de la última subunidad (proyecto de 50 ha).
+
+        M3 -> M4 es la cola de la matriz y no tiene nada delante. Cuando B no
+        riega, M3 se va con B y M4 quedaba suelto: «4 de 437 nodos no están
+        conectados a la fuente» y ningún turno se calculaba.
+        """
+        red = _red_dos_sectores()
+        red.add_nodo(Nodo(id="M4", tipo=TipoNodo.UNION, x=400, y=0, cota=90.0))
+        red.add_tramo(Tramo(id="t_M3_M4", tipo=TipoTramo.LATERAL, nodo_ini="M3",
+                            nodo_fin="M4", longitud=50.0, tuberia=TUBO))
+        ex = T.nodos_exclusivos(red, SECTOR_DE_NODO)
+        recorte = T.podar(red, ["A"], ex)
+        self.assertEqual(recorte.nodos_huerfanos(), [])
+        self.assertNotIn("M4", recorte.nodos)
+        self.assertNotIn("t_M3_M4", recorte.tramos)
+        # con B regando la cola sigue ahí: la poda no se lleva lo que sí está unido
+        self.assertIn("M4", T.podar(red, ["B"], ex).nodos)
+
+    def test_un_emisor_suelto_no_se_esconde(self):
+        """La poda de puntas no quita consumos: un emisor sin camino es un error."""
+        red = _red_dos_sectores()
+        red.add_nodo(Nodo(id="X1", tipo=TipoNodo.EMISOR, x=500, y=0, cota=90.0,
+                          emisor=GOTERO, demanda_m3s=4.0 / 3_600_000.0))
+        ex = T.nodos_exclusivos(red, SECTOR_DE_NODO)
+        self.assertIn("X1", T.podar(red, ["A"], ex).nodos)
+
     def test_red_del_turno(self):
         red = _red_dos_sectores()
         turno = T.Turno(numero=1, sectores=["A"])
@@ -549,9 +634,9 @@ class TestInforme(unittest.TestCase):
         self.assertIn("P mín (m)", html)
         self.assertIn("18.40", html)
         self.assertIn("6.20", html)
-        self.assertIn("Turno más desfavorable", html)
-        self.assertIn("<b>T2</b>", html)
-        self.assertNotIn("<b>T1</b>", html)
+        self.assertIn("Turno crítico: T2", html)
+        self.assertIn("★ T2", html)          # la fila del turno crítico, resaltada
+        self.assertNotIn("★ T1", html)
 
     def test_un_turno_que_no_se_pudo_calcular_sale_con_raya(self):
         """Se enseña el turno igualmente: esconderlo haría perder el horario."""

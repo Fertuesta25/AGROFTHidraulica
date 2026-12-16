@@ -28,7 +28,7 @@ METODOS = ["Hazen-Williams", "Darcy-Weisbach"]
 EMISORES = ["Caudal fijo (demanda)", "Emisor por presión (q = k·H^x)"]
 
 
-def parametros(metodo: int = 0, modelo: int = 0, emisor: int = 0,
+def parametros(metodo: int = 1, modelo: int = 0, emisor: int = 0,
                v_max: float = 1.8) -> ParametrosProyecto:
     p = ParametrosProyecto()
     p.metodo_perdida = "DW" if metodo == 1 else "HW"
@@ -72,8 +72,20 @@ def calcular(red: Red, motor: int = 0) -> Tuple[bool, List[str], str]:
     return True, mensajes, f"{etiqueta} · {red.modelo_demanda_efectivo()}"
 
 
-def dimensionar(red: Red) -> List[str]:
-    return dimensionar_red_por_velocidad(red, catalogo_por_defecto())
+#: Los grupos que se pueden elegir en el algoritmo, en su orden.
+GRUPOS_PREDIMENSIONAR = (
+    ("conduccion", "Tubería de conducción (matriz, secundaria, impulsión)"),
+    ("portalateral", "Portalaterales"),
+    ("lateral", "Laterales"),
+)
+
+
+def dimensionar(red: Red, grupos=None) -> List[str]:
+    """Por velocidad, solo los grupos pedidos (por omisión, todos)."""
+    from ..core.dimensionado import tipos_de
+
+    tipos = tipos_de(grupos) if grupos is not None else None
+    return dimensionar_red_por_velocidad(red, catalogo_por_defecto(), tipos=tipos)
 
 
 # ---------------------------------------------------------------------------

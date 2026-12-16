@@ -27,6 +27,8 @@ from qgis.PyQt.QtWidgets import (
 
 from ..compat import buscar_enum
 from ..core.red import ORDEN_VALVULAS, Tanque, TipoValvula
+from . import estilo
+from ..core.i18n import tr
 
 BOTON_OK = buscar_enum(QDialogButtonBox, "Ok")
 BOTON_CANCELAR = buscar_enum(QDialogButtonBox, "Cancel")
@@ -41,37 +43,37 @@ class DialogoTanque(QDialog):
 
     def __init__(self, padre, tanque: Optional[Tanque] = None):
         super().__init__(padre)
-        self.setWindowTitle("Tanque")
+        self.setWindowTitle(tr("Tanque"))
         base = tanque or Tanque()
 
         raiz = QVBoxLayout(self)
         form = QFormLayout()
 
         self.txt_nombre = QLineEdit()
-        self.txt_nombre.setPlaceholderText("tanque de regulación")
-        form.addRow("Descripción", self.txt_nombre)
+        self.txt_nombre.setPlaceholderText(tr("tanque de regulación"))
+        form.addRow(tr("Descripción"), self.txt_nombre)
 
-        self.spn_ini = self._metros(base.nivel_inicial, "nivel de partida del agua")
-        form.addRow("Nivel inicial", self.spn_ini)
-        self.spn_min = self._metros(base.nivel_min, "por debajo no se puede sacar agua")
-        form.addRow("Nivel mínimo", self.spn_min)
-        self.spn_max = self._metros(base.nivel_max, "el rebose")
-        form.addRow("Nivel máximo", self.spn_max)
+        self.spn_ini = self._metros(base.nivel_inicial, tr("nivel de partida del agua"))
+        form.addRow(tr("Nivel inicial"), self.spn_ini)
+        self.spn_min = self._metros(base.nivel_min, tr("por debajo no se puede sacar agua"))
+        form.addRow(tr("Nivel mínimo"), self.spn_min)
+        self.spn_max = self._metros(base.nivel_max, tr("el rebose"))
+        form.addRow(tr("Nivel máximo"), self.spn_max)
 
         self.spn_diam = QDoubleSpinBox()
         self.spn_diam.setRange(0.1, 200.0)
         self.spn_diam.setDecimals(2)
         self.spn_diam.setSuffix(" m")
         self.spn_diam.setValue(base.diametro)
-        self.spn_diam.setToolTip("Diámetro interior, con sección circular.")
-        form.addRow("Diámetro", self.spn_diam)
+        self.spn_diam.setToolTip(tr("Diámetro interior, con sección circular."))
+        form.addRow(tr("Diámetro"), self.spn_diam)
 
         self.spn_vmin = QDoubleSpinBox()
         self.spn_vmin.setRange(0.0, 1e6)
         self.spn_vmin.setDecimals(2)
         self.spn_vmin.setSuffix(" m³")
         self.spn_vmin.setValue(base.volumen_min)
-        form.addRow("Volumen mínimo", self.spn_vmin)
+        form.addRow(tr("Volumen mínimo"), self.spn_vmin)
         raiz.addLayout(form)
 
         self.lbl_volumen = QLabel()
@@ -80,7 +82,7 @@ class DialogoTanque(QDialog):
 
         self.lbl_aviso = QLabel()
         self.lbl_aviso.setWordWrap(True)
-        self.lbl_aviso.setStyleSheet("color:#b45309;")
+        self.lbl_aviso.setStyleSheet(estilo.css("aviso"))
         raiz.addWidget(self.lbl_aviso)
 
         for w in (self.spn_ini, self.spn_min, self.spn_max, self.spn_diam):
@@ -96,16 +98,15 @@ class DialogoTanque(QDialog):
         w = QDoubleSpinBox()
         w.setRange(0.0, 200.0)
         w.setDecimals(2)
-        w.setSuffix(" m sobre el fondo")
+        w.setSuffix(tr(" m sobre el fondo"))
         w.setValue(valor)
-        w.setToolTip(ayuda + ". Se mide desde el fondo, como en EPANET.")
+        w.setToolTip(ayuda + tr(". Se mide desde el fondo, como en EPANET."))
         return w
 
     def _refrescar(self, *_a):
         t = self.tanque()
         self.lbl_volumen.setText(
-            f"Volumen útil entre el mínimo y el máximo: <b>{t.volumen_util_m3():.1f} m³</b> "
-            f"(sección {t.area_m2:.1f} m²)."
+            tr("Volumen útil entre el mínimo y el máximo: <b>{t_volumen_util_m3:.1f} m³</b> (sección {t_area_m2:.1f} m²).").format(t_volumen_util_m3=t.volumen_util_m3(), t_area_m2=t.area_m2)
         )
         self.lbl_aviso.setText("; ".join(t.problemas()))
 
@@ -134,7 +135,7 @@ class DialogoValvula(QDialog):
     def __init__(self, padre, tipo: Optional[TipoValvula] = None, consigna: float = 20.0,
                  diametro_mm: float = 0.0):
         super().__init__(padre)
-        self.setWindowTitle("Válvula")
+        self.setWindowTitle(tr("Válvula"))
 
         raiz = QVBoxLayout(self)
         form = QFormLayout()
@@ -146,46 +147,46 @@ class DialogoValvula(QDialog):
             i = self.cmb_tipo.findData(tipo)
             if i >= 0:
                 self.cmb_tipo.setCurrentIndex(i)
-        form.addRow("Tipo", self.cmb_tipo)
+        form.addRow(tr("Tipo"), self.cmb_tipo)
 
         self.spn_consigna = QDoubleSpinBox()
         self.spn_consigna.setRange(-1e4, 1e4)
         self.spn_consigna.setDecimals(3)
         self.spn_consigna.setValue(consigna)
-        form.addRow("Consigna", self.spn_consigna)
+        form.addRow(tr("Consigna"), self.spn_consigna)
 
         self.spn_diam = QDoubleSpinBox()
         self.spn_diam.setRange(0.0, 5000.0)
         self.spn_diam.setDecimals(1)
         self.spn_diam.setSuffix(" mm")
         self.spn_diam.setValue(diametro_mm)
-        self.spn_diam.setSpecialValueText("el de la tubería")
+        self.spn_diam.setSpecialValueText(tr("el de la tubería"))
         self.spn_diam.setToolTip(
-            "EPANET pide el diámetro de la válvula y de él saca la pérdida menor. "
-            "No tiene por qué ser el de la tubería."
+            tr("EPANET pide el diámetro de la válvula y de él saca la pérdida menor. "
+            "No tiene por qué ser el de la tubería.")
         )
-        form.addRow("Diámetro", self.spn_diam)
+        form.addRow(tr("Diámetro"), self.spn_diam)
 
         self.spn_k = QDoubleSpinBox()
         self.spn_k.setRange(0.0, 100.0)
         self.spn_k.setDecimals(3)
         self.spn_k.setToolTip(
-            "Pérdida menor de la propia válvula, aparte de lo que impone su "
-            "consigna. En una TCV la consigna ya es un K: esto se suma."
+            tr("Pérdida menor de la propia válvula, aparte de lo que impone su "
+            "consigna. En una TCV la consigna ya es un K: esto se suma.")
         )
-        form.addRow("K de accesorios", self.spn_k)
+        form.addRow(tr("K de accesorios"), self.spn_k)
 
         self.txt_curva = QLineEdit()
         self.txt_curva.setPlaceholderText("0,0; 5,3.5; 10,14")
         self.txt_curva.setToolTip(
-            "Pares «x,y» separados por punto y coma. En la GPV son caudal (L/s) y "
-            "pérdida (m); en la PCV, porcentaje de apertura y coeficiente K."
+            tr("Pares «x,y» separados por punto y coma. En la GPV son caudal (L/s) y "
+            "pérdida (m); en la PCV, porcentaje de apertura y coeficiente K.")
         )
-        form.addRow("Curva", self.txt_curva)
+        form.addRow(tr("Curva"), self.txt_curva)
 
         self.txt_nombre = QLineEdit()
-        self.txt_nombre.setPlaceholderText("reguladora del sector 3")
-        form.addRow("Descripción", self.txt_nombre)
+        self.txt_nombre.setPlaceholderText(tr("reguladora de la subunidad 3"))
+        form.addRow(tr("Descripción"), self.txt_nombre)
         raiz.addLayout(form)
 
         self.lbl_ayuda = QLabel()
@@ -206,7 +207,7 @@ class DialogoValvula(QDialog):
     AYUDA = {
         TipoValvula.PRV: (
             "Limita la presión <b>aguas abajo</b> al valor de la consigna. Es la "
-            "reguladora de la entrada de un sector. La resuelve el solver interno."
+            "reguladora de la entrada de una subunidad. La resuelve el solver interno."
         ),
         TipoValvula.PSV: (
             "Mantiene la presión <b>aguas arriba</b>. El solver interno la calcula "
@@ -219,7 +220,7 @@ class DialogoValvula(QDialog):
         TipoValvula.FCV: (
             "Limita el caudal que pasa. El solver interno la calcula abierta, y si "
             "el caudal de diseño supera la consigna EPANET da presiones absurdas: "
-            "ponga la consigna en el caudal del sector, no por debajo."
+            "ponga la consigna en el caudal de la subunidad, no por debajo."
         ),
         TipoValvula.TCV: (
             "Estrangula: la consigna es el coeficiente <b>K</b> de pérdida local, "

@@ -76,6 +76,12 @@ ICONOS = {
             stroke="{AZUL}" fill="{AZUL}" fill-opacity=".25"/>
       <path d="M4.5 21h15" stroke="{GRIS}" stroke-width="2.2"/>
     """,
+    "parametros": f"""
+      <path d="M4 6h16M4 12h16M4 18h16" stroke="{GRIS}"/>
+      <circle cx="9" cy="6" r="2.2" stroke="{AZUL}" fill="#fff"/>
+      <circle cx="15.5" cy="12" r="2.2" stroke="{AZUL}" fill="#fff"/>
+      <circle cx="7" cy="18" r="2.2" stroke="{AZUL}" fill="#fff"/>
+    """,
     # --- dibujo -----------------------------------------------------------
     "sector": f"""
       <path d="M4 8.5 10 3.5 20 6.5 19 18 8 20.5z" stroke="{VERDE}"
@@ -83,6 +89,29 @@ ICONOS = {
       <circle cx="4" cy="8.5" r="1.6" fill="{VERDE}" stroke="none"/>
       <circle cx="20" cy="6.5" r="1.6" fill="{VERDE}" stroke="none"/>
       <circle cx="8" cy="20.5" r="1.6" fill="{VERDE}" stroke="none"/>
+    """,
+    # el predio: un lindero ancho de esquinas marcadas (los hitos), más grande
+    # y más quieto que el del sector, que es una parte de él
+    "predio": f"""
+      <path d="M3 5.5h18v13H3z" stroke="{VERDE}" fill="{VERDE}" fill-opacity=".1"/>
+      <path d="M3 5.5h3.5M3 5.5V9M21 5.5h-3.5M21 5.5V9M3 18.5h3.5M3 18.5V15M21 18.5h-3.5M21 18.5V15"
+            stroke="{VERDE}" stroke-width="2.6"/>
+      <path d="M8.5 15.5v-4L12 8.5l3.5 3v4z" stroke="{GRIS}"/>
+    """,
+    # la subunidad: el portalateral abajo y sus laterales hacia arriba, dentro
+    # de su área
+    "subunidad": f"""
+      <path d="M3.5 4h17v16h-17z" stroke="{GRIS}" stroke-dasharray="2 2.2"/>
+      <path d="M5.5 17h13" stroke="{AZUL}" stroke-width="2.4"/>
+      <path d="M8 17V7M12 17V7M16 17V7" stroke="{VERDE}"/>
+      <circle cx="5.5" cy="17" r="1.7" fill="{AZUL}" stroke="none"/>
+    """,
+    # el programa: una hoja con renglones y un reloj
+    "programa": f"""
+      <path d="M5 3.5h10l4 4V20.5H5z" stroke="{GRIS}"/>
+      <path d="M8 9h6M8 12.5h4" stroke="{GRIS}"/>
+      <circle cx="15.5" cy="16" r="4" stroke="{NARANJA}" fill="#fff"/>
+      <path d="M15.5 14v2.2l1.5 1" stroke="{NARANJA}"/>
     """,
     # el lindero y la rejilla que lo parte: dos cortes en cada sentido.
     #
@@ -120,6 +149,13 @@ ICONOS = {
       <circle cx="4" cy="6.5" r="1.5" fill="{AZUL_OSCURO}" stroke="none"/>
       <circle cx="4" cy="12" r="1.5" fill="{AZUL_OSCURO}" stroke="none"/>
       <circle cx="4" cy="17.5" r="1.5" fill="{AZUL_OSCURO}" stroke="none"/>
+    """,
+    "terciaria": f"""
+      <path d="M4 3v6" stroke="{AZUL_OSCURO}" stroke-width="4"/>
+      <path d="M4 9v6" stroke="{AZUL_OSCURO}" stroke-width="2.8"/>
+      <path d="M4 15v6" stroke="{AZUL_OSCURO}" stroke-width="1.6"/>
+      <path d="M6.5 6h7M6.5 12h7M6.5 18h7" stroke="{AZUL}"/>
+      <path d="M18.5 4.5v15M16 7l2.5-2.5L21 7M16 17l2.5 2.5L21 17" stroke="{AZUL_OSCURO}" stroke-width="1.6"/>
     """,
     "tuberia": f"""
       <path d="M2 12h20" stroke="{AZUL}" stroke-width="6" stroke-opacity=".28"/>
@@ -299,6 +335,21 @@ ICONOS = {
       <path d="M9 15h7" stroke="{VERDE}" stroke-width="2.2"/>
       <path d="M13.5 12.5 16 15l-2.5 2.5" stroke="{VERDE}" stroke-width="2.2"/>
     """,
+    # el radio de mojado: tres círculos que se solapan y sus aspersores
+    "radio_mojado": f"""
+      <circle cx="8" cy="9" r="6" stroke="{GRIS}" fill="{GRIS}" fill-opacity=".08"/>
+      <circle cx="16" cy="9" r="6" stroke="{GRIS}" fill="{GRIS}" fill-opacity=".08"/>
+      <circle cx="12" cy="16" r="6" stroke="{GRIS}" fill="{GRIS}" fill-opacity=".08"/>
+      <circle cx="8" cy="9" r="1.2" fill="{VERDE}" stroke="{VERDE}"/>
+      <circle cx="16" cy="9" r="1.2" fill="{VERDE}" stroke="{VERDE}"/>
+      <circle cx="12" cy="16" r="1.2" fill="{VERDE}" stroke="{VERDE}"/>
+    """,
+    # el plano: escuadra y una línea acotada
+    "cad": f"""
+      <path d="M4 20V5l15 15z" stroke="{GRIS}" fill="{GRIS}" fill-opacity=".08"/>
+      <path d="M8 16v-4.5l4.5 4.5z" stroke="{GRIS}"/>
+      <path d="M13 4h7M13 2.5v3M20 2.5v3" stroke="{VERDE}" stroke-width="2.2"/>
+    """,
 }
 
 
@@ -465,39 +516,50 @@ def tarjeta(cuerpo: str, verde: str = VERDE_TARJETA, nombre: str = "") -> str:
     )
 
 
-#: Color de la tarjeta según el menú al que pertenece la acción.
+#: Color de la tarjeta según la familia de la acción.
 #:
 #: RedRiego pinta las suyas todas del mismo verde, y con diez botones eso está
-#: bien. Aquí son treinta: una barra entera del mismo color deja de tener color,
-#: y encontrar «Perfil longitudinal» pasa a depender solo de reconocer su
-#: dibujo. Tiñendo por grupo se conserva el aspecto de tarjeta y además se ve de
-#: un vistazo en qué zona de la barra está uno.
-VERDE_DIBUJO = VERDE_TARJETA        # las siete herramientas de dibujo
-AZUL_PROYECTO = "#1D5C8A"           # menú Proyecto y el panel
+#: bien. Aquí son cuarenta: una barra entera del mismo color deja de tener
+#: color. Desde la 0.25 la barra agrupa por familias (dibujo, elementos,
+#: cálculo y los tres menús de texto) y cada familia lleva el suyo, de modo que
+#: un botón con desplegable se reconoce por el color aunque cambie de dibujo
+#: al recordar la última herramienta usada.
+AZUL_DIBUJO = "#1D5FA8"             # sector, lateral, portalateral, tubería
+TURQUESA_ELEMENTOS = "#0B6E66"      # bomba, válvulas, tanque, reservorio, emisor
+NARANJA_CALCULO = "#B4480F"         # verificar, predimensionar, calcular, ADT
+PIZARRA_PROYECTO = "#475569"        # menú Proyecto y el panel
 AMBAR_EDICION = "#8A5A12"           # menú Edición de la red
 MORADO_ANALISIS = "#5B2E86"         # menú Análisis
 
+# nombres anteriores, por si algún script externo los usaba
+VERDE_DIBUJO = AZUL_DIBUJO
+AZUL_PROYECTO = PIZARRA_PROYECTO
+
 TARJETA_POR_ICONO = {
     # panel y menú Proyecto
-    "panel": AZUL_PROYECTO,
-    "capas": AZUL_PROYECTO,
-    "sanear": AZUL_PROYECTO,
-    "cotas": AZUL_PROYECTO,
-    "enganche": AZUL_PROYECTO,
-    "formulario": AZUL_PROYECTO,
-    "agronomia": AZUL_PROYECTO,
-    # dibujo, sueltas en la barra
-    "sector": VERDE_DIBUJO,
-    "sectorizar": VERDE_DIBUJO,
-    "siembra": VERDE_DIBUJO,
-    "lateral": VERDE_DIBUJO,
-    "portalateral": VERDE_DIBUJO,
-    "tuberia": VERDE_DIBUJO,
-    "bomba": VERDE_DIBUJO,
-    "emisor": VERDE_DIBUJO,
-    "reservorio": VERDE_DIBUJO,
-    "tanque": VERDE_DIBUJO,
-    "valvula": VERDE_DIBUJO,
+    "panel": PIZARRA_PROYECTO,
+    "capas": PIZARRA_PROYECTO,
+    "sanear": PIZARRA_PROYECTO,
+    "cotas": PIZARRA_PROYECTO,
+    "enganche": PIZARRA_PROYECTO,
+    "formulario": PIZARRA_PROYECTO,
+    "agronomia": PIZARRA_PROYECTO,
+    "parametros": PIZARRA_PROYECTO,
+    # dibujo de la red
+    "sector": AZUL_DIBUJO,
+    "sectorizar": AZUL_DIBUJO,
+    "predio": AZUL_DIBUJO,
+    "subunidad": AZUL_DIBUJO,
+    "siembra": AZUL_DIBUJO,
+    "lateral": AZUL_DIBUJO,
+    "portalateral": AZUL_DIBUJO,
+    "tuberia": AZUL_DIBUJO,
+    # elementos
+    "bomba": TURQUESA_ELEMENTOS,
+    "emisor": TURQUESA_ELEMENTOS,
+    "reservorio": TURQUESA_ELEMENTOS,
+    "tanque": TURQUESA_ELEMENTOS,
+    "valvula": TURQUESA_ELEMENTOS,
     # menú Edición de la red
     "emisores_sector": AMBAR_EDICION,
     "longitud": AMBAR_EDICION,
@@ -506,21 +568,26 @@ TARJETA_POR_ICONO = {
     "invertir": AMBAR_EDICION,
     "partir": AMBAR_EDICION,
     "unir": AMBAR_EDICION,
+    "terciaria": AMBAR_EDICION,
+    # cálculo
+    "verificar": NARANJA_CALCULO,
+    "dimensionar": NARANJA_CALCULO,
+    "calcular": NARANJA_CALCULO,
+    "epanet": NARANJA_CALCULO,
+    "adt": NARANJA_CALCULO,
+    "comparar": NARANJA_CALCULO,
+    "turnos": NARANJA_CALCULO,
+    "programa": NARANJA_CALCULO,
     # menú Análisis
-    "verificar": MORADO_ANALISIS,
-    "dimensionar": MORADO_ANALISIS,
-    "calcular": MORADO_ANALISIS,
-    "epanet": MORADO_ANALISIS,
     "perfil": MORADO_ANALISIS,
-    "adt": MORADO_ANALISIS,
     "inp": MORADO_ANALISIS,
+    "cad": MORADO_ANALISIS,
+    "radio_mojado": MORADO_ANALISIS,
     "ariete": MORADO_ANALISIS,
-    "comparar": MORADO_ANALISIS,
     "metrado": MORADO_ANALISIS,
     "memoria": MORADO_ANALISIS,
     "resultados": MORADO_ANALISIS,
     "resultados_off": MORADO_ANALISIS,
-    "turnos": MORADO_ANALISIS,
     "etiquetas": MORADO_ANALISIS,
 }
 

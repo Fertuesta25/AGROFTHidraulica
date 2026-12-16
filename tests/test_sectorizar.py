@@ -495,10 +495,34 @@ class TestLosRetales(unittest.TestCase):
         areas = {(0, 0): 100.0, (1, 0): 100.0, (2, 0): 100.0, (3, 0): 5.0}
         self.assertAlmostEqual(sec.sector_lleno(areas), 100.0)
 
-    def test_un_retal_se_va_con_la_vecina_mayor(self):
+    def test_un_retal_se_va_con_la_vecina_que_queda_menor(self):
+        """0.90.2: la que queda menor, no la mayor: así se igualan los tamaños."""
         areas = {(0, 0): 1000.0, (1, 0): 40.0, (2, 0): 600.0}
         plan = sec.plan_de_fusion(areas, 0.25)
+        self.assertEqual(plan, {(1, 0): (2, 0)})
+
+    def test_ninguna_pasa_de_la_entera_mas_el_tope(self):
+        """El error de la 0.90.1: con la fusión al 50 % una subunidad salía un 40 %
+        mayor que la entera."""
+        areas = {(0, 0): 1000.0, (1, 0): 400.0, (2, 0): 1000.0}
+        plan = sec.plan_de_fusion(areas, 0.5, tope=0.15)
+        self.assertEqual(plan, {})
+        self.assertEqual(sec.retales_sueltos(areas, plan, 0.5), [(1, 0)])
+        for grupo, miembros in sec.agrupar(areas, plan).items():
+            self.assertLessEqual(sum(areas[m] for m in miembros), 1150.0)
+
+    def test_con_tope_mayor_si_se_funde(self):
+        areas = {(0, 0): 1000.0, (1, 0): 400.0, (2, 0): 1000.0}
+        plan = sec.plan_de_fusion(areas, 0.5, tope=0.5)
         self.assertEqual(plan, {(1, 0): (0, 0)})
+        self.assertEqual(sec.retales_sueltos(areas, plan, 0.5), [])
+
+    def test_el_tope_se_mide_sobre_lo_ya_unido(self):
+        """Dos retales no pueden caer en la misma vecina si juntos pasan del tope."""
+        areas = {(0, 0): 100.0, (1, 0): 1000.0, (2, 0): 100.0}
+        plan = sec.plan_de_fusion(areas, 0.25, tope=0.15)
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(len(sec.retales_sueltos(areas, plan, 0.25)), 1)
 
     def test_nunca_se_va_con_otro_retal_habiendo_un_vecino_sano(self):
         """Sale solo de elegir la mayor: un retal no puede superar a un sano."""

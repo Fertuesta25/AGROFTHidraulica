@@ -22,8 +22,8 @@ Cómo instalar el plugin y el motor EPANET, qué necesita el proyecto de QGIS y 
    python -m pip install --user epyt
    ```
 
-   Reinicie QGIS y pulse *Comprobar* junto a «Motor EPANET» en la pestaña
-   *Análisis*.
+   Reinicie QGIS y pulse *Comprobar* junto a «Motor» en la pestaña
+   *Informes* del panel Resultados.
 
    No use `pip.main(...)` ni `sys.executable -m pip` desde la consola de Python
    de QGIS: en Windows `sys.executable` apunta a `qgis-bin.exe`, no al
@@ -40,7 +40,7 @@ Cómo instalar el plugin y el motor EPANET, qué necesita el proyecto de QGIS y 
 
    | Paquete | Motor | Import | Instalación |
    |---|---|---|---|
-   | `epyt` | EPANET **2.3.5** | 0.5 s | Rueda pura, funciona en Windows sin más |
+   | `epyt` | EPANET **2.3.5** | no se importa (ver abajo) | Rueda pura, funciona en Windows sin más |
    | `owa-epanet` | EPANET **2.3.5** | 0.01 s | **Sin ruedas: se compila**, exige Visual Studio |
    | `wntr` | EPANET 2.2.0 | 2.0 s | Rueda, pero arrastra pandas y scipy |
 
@@ -51,7 +51,7 @@ Cómo instalar el plugin y el motor EPANET, qué necesita el proyecto de QGIS y 
 
    El plugin los detecta en este orden: `owa-epanet` → `epyt` → `wntr` →
    ejecutable en el PATH, y muestra la versión del motor en la pestaña
-   *Análisis*.
+   *Informes* del panel Resultados.
 
    Con `epyt` los errores y avisos de EPANET no llegan como excepciones sino
    como *warnings* de Python, y el detalle del error (el que nombra la válvula
@@ -60,6 +60,14 @@ Cómo instalar el plugin y el motor EPANET, qué necesita el proyecto de QGIS y 
    motores: un archivo que EPANET rechaza ya no pasa como cálculo correcto.
    Como `owa-epanet` va primero en la detección, `tests/test_motor_epyt.py`
    fuerza `epyt` para que ese camino se pruebe en cualquier máquina.
+
+   Desde la 0.53 el plugin ni siquiera importa `epyt`: usa directamente la
+   biblioteca de EPANET que trae dentro (`epanet2.dll` en Windows), con ctypes.
+   Importar `epyt` arrastra numpy, pandas y matplotlib, y medido en Windows con
+   QGIS 4.2 tardaba 11 s la primera vez de cada sesión, que parecía un cuelgue
+   del primer cálculo. La biblioteca es la misma, así que los resultados también
+   (coinciden hasta la quinta cifra; epyt los devuelve en precisión simple). Si
+   la biblioteca no se pudiera cargar, se vuelve a `epyt` como antes.
 
    Sin motor instalado el plugin usa su **solver interno**, que resuelve redes
    ramificadas —que es lo que son casi todas las redes de riego— y coincide con

@@ -17,6 +17,8 @@ quiere mirar.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
@@ -26,7 +28,10 @@ from ..core import etiquetas as nucleo_etiquetas
 from . import etiquetas as etiquetas_mod
 from . import resultados as res_mod
 
-NOMBRE_GRUPO = "Resultados"
+#: desde la 0.87 las capas de la red completa van en Resultados ▸ Red completa
+#: (antes, sueltas en el grupo «Resultados»)
+NOMBRE_GRUPO = "Red completa"
+NOMBRE_LEGADO = "Resultados"
 
 
 @dataclass(frozen=True)
@@ -125,13 +130,27 @@ def _raiz():
 
 
 def buscar_grupo(nombre: str = NOMBRE_GRUPO):
+    """El grupo por su clave del plugin; si no la tiene (proyecto anterior a la
+    0.87, o un árbol sin propiedades), por su nombre."""
+    from . import organizar
+
     raiz = _raiz()
     if raiz is None:
         return None
-    try:
-        return raiz.findGroup(nombre)
-    except (RuntimeError, AttributeError):
-        return None
+    clave = {NOMBRE_GRUPO: "resultados_red", NOMBRE_GRUPO_TURNOS: "turnos"}.get(nombre)
+    if clave is not None:
+        g = organizar.buscar(clave, raiz)
+        if g is not None:
+            return g
+    for candidato in ((nombre, NOMBRE_LEGADO) if nombre == NOMBRE_GRUPO else (nombre,)):
+        try:
+            g = raiz.findGroup(candidato)
+        except (RuntimeError, AttributeError):
+            continue
+        # el contenedor «Resultados» de la 0.87 no es el grupo de la red completa
+        if g is not None and organizar._clave_de(g) in ("", clave):
+            return g
+    return None
 
 
 def quitar_grupo(nombre: str = NOMBRE_GRUPO) -> int:
@@ -153,6 +172,16 @@ def quitar_grupo(nombre: str = NOMBRE_GRUPO) -> int:
     padre = grupo.parent()
     if padre is not None:
         padre.removeChildNode(grupo)
+        # el contenedor «Resultados» vacío no se queda colgando
+        from . import organizar
+
+        try:
+            if organizar._clave_de(padre) == "resultados" and not list(padre.children()):
+                abuelo = padre.parent()
+                if abuelo is not None:
+                    abuelo.removeChildNode(padre)
+        except (AttributeError, RuntimeError):
+            pass
     return len(ids)
 
 
@@ -188,6 +217,7 @@ def _aplicar_estilo(capa: QgsVectorLayer, nombre: str) -> bool:
     try:
         funcion(capa)
     except Exception:  # noqa: BLE001 - una simbología no puede tumbar el grupo
+        silenciado()
         return False
     return True
 
@@ -217,6 +247,7 @@ def publicar(
     grupo = raiz.insertGroup(0, nombre)
     if grupo is None:
         return 0, [f"No se pudo crear el grupo «{nombre}»."]
+    from . import organizar
 
     proyecto = QgsProject.instance()
     creadas = 0
@@ -255,6 +286,8 @@ def publicar(
         grupo.setExpanded(True)
     except (RuntimeError, AttributeError):
         pass
+    # a Resultados ▸ Red completa (sin árbol que lo deje, se queda arriba)
+    organizar.colocar(grupo, "resultados_red", raiz)
 
     if creadas:
         mensajes.insert(
@@ -421,7 +454,7 @@ def _encendidas_actuales(nombre: str) -> dict:
 NOMBRE_GRUPO_TURNOS = "Turnos de riego"
 
 
-def _copiar_a_memoria(capa: QgsVectorLayer, ids, esquema: str, titulo: str):
+def _copiar_a_memoria(capa: QgsVectorLayer, ids, esquema: str, titulo: str, leidas=None):
     """Copia en memoria los elementos cuyo `id` está en la lista.
 
     Aquí no vale duplicar la vista como en el grupo «Resultados»: dos vistas de
@@ -453,16 +486,33 @@ def _copiar_a_memoria(capa: QgsVectorLayer, ids, esquema: str, titulo: str):
     quiero = set(ids)
     nombres = [n for n in copia.fields().names() if n != "fid"]
     nuevas = []
-    for f in capa.getFeatures():
-        if str(f["id"] or "") not in quiero:
+    # `leidas`: los elementos de la capa ya leídos, para no recorrer el
+    # GeoPackage entero una vez por turno (eran 8 lecturas de 5 573 elementos)
+    if leidas is not None:
+        if esquema not in leidas:
+            leidas[esquema] = list(capa.getFeatures())
+        elementos = leidas[esquema]
+    else:
+        elementos = capa.getFeatures()
+    # campo a campo por índice y de una vez: por nombre, 1 400 elementos × 30
+    # campos × 8 capas eran varios segundos de cada cálculo por turnos
+    destino = copia.fields()
+    origen_campos = capa.fields()
+    pares = [(destino.indexOf(n), origen_campos.indexOf(n)) for n in nombres]
+    pares = [(d, o) for d, o in pares if d >= 0 and o >= 0]
+    i_id = origen_campos.indexOf("id")
+    vacio = [None] * destino.count()
+    for f in elementos:
+        valores = f.attributes()
+        if i_id < 0 or i_id >= len(valores) or str(valores[i_id] or "") not in quiero:
             continue
-        nueva = QgsFeature(copia.fields())
+        nueva = QgsFeature(destino)
         nueva.setGeometry(f.geometry())
-        for nombre in nombres:
-            try:
-                nueva[nombre] = f[nombre]
-            except (KeyError, IndexError, ValueError):
-                continue
+        attrs = list(vacio)
+        for d, o in pares:
+            if o < len(valores):
+                attrs[d] = valores[o]
+        nueva.setAttributes(attrs)
         nuevas.append(nueva)
     copia.dataProvider().addFeatures(nuevas)
     copia.updateExtents()
@@ -501,19 +551,21 @@ def publicar_turnos(
     grupo = raiz.insertGroup(0, nombre)
     if grupo is None:
         return 0, [f"No se pudo crear el grupo «{nombre}»."]
+    from . import organizar
 
     proyecto = QgsProject.instance()
     creadas = 0
+    leidas: dict = {}
     for numero, red in redes:
         sub = grupo.addGroup(f"Turno {numero}")
         if sub is None:
             continue
         copias = {
             "nodos": _copiar_a_memoria(
-                capa_nodos, red.nodos, "nodos", f"T{numero} · presión"
+                capa_nodos, red.nodos, "nodos", f"T{numero} · presión", leidas
             ),
             "tramos": _copiar_a_memoria(
-                capa_tramos, red.tramos, "tramos", f"T{numero} · velocidad"
+                capa_tramos, red.tramos, "tramos", f"T{numero} · velocidad", leidas
             ),
         }
         if copias["nodos"] is None or copias["tramos"] is None:
@@ -541,6 +593,7 @@ def publicar_turnos(
         grupo.setExpanded(True)
     except (RuntimeError, AttributeError):
         pass
+    organizar.colocar(grupo, "turnos", raiz)
     if creadas:
         mensajes.insert(
             0,

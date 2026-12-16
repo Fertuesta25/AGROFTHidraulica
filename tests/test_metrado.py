@@ -9,6 +9,7 @@ import csv
 import os
 import sys
 import tempfile
+import math
 import unittest
 import zipfile
 
@@ -96,7 +97,7 @@ class TestTuberias(unittest.TestCase):
         self.assertTrue(any("5 %" in n for n in m.notas))
 
     def test_costo(self):
-        m = met.calcular(red_tipo(), accesorios=False)
+        m = met.calcular(red_tipo(), accesorios=False, valvula_subunidad="")
         esperado = 200 * 12.0 + 20 * 6.0 + 6 * 0.8 + 6 * 0.15
         self.assertAlmostEqual(m.total, esperado)
 
@@ -120,8 +121,34 @@ class TestElementos(unittest.TestCase):
         red.add_nodo(Nodo("V2", TipoNodo.UNION, 102, 101, 100))
         red.add_tramo(Tramo("V", TipoTramo.VALVULA, "H", "V2", 0.0,
                             valvula=TipoValvula.PRV, consigna=20, diametro_valvula=63))
-        val = cantidades(met.calcular(red), "Válvula")
+        val = cantidades(met.calcular(red, valvula_subunidad=""), "Válvula")
         self.assertEqual(val, {"PRV (Válvula Reductora de Presión) Ø 63 mm": 1})
+
+    def test_una_valvula_por_subunidad(self):
+        red = red_tipo()
+        m = met.calcular(red)
+        val = {k: v for k, v in cantidades(m, "Válvula").items() if "subunidad" in k}
+        from agroft_hidraulica.core import subunidades as sub_mod
+
+        self.assertEqual(sum(val.values()), len(sub_mod.identificar(red)))
+        self.assertTrue(all(k.startswith("Válvula hidráulica de subunidad") for k in val))
+        self.assertTrue(any("abre y cierra cada turno" in n for n in m.notas))
+        manual = cantidades(met.calcular(red, valvula_subunidad="manual"), "Válvula")
+        self.assertTrue(any(k.startswith("Válvula manual") for k in manual))
+
+    def test_no_se_cuenta_si_ya_hay_una_valvula_a_la_entrada(self):
+        red = red_tipo()
+        from agroft_hidraulica.core import subunidades as sub_mod
+
+        antes = len(sub_mod.identificar(red))
+        su = sub_mod.identificar(red)[0]
+        padre = red.arbol()
+        llega = red.tramos[padre[su.cabecera][1]]
+        llega.tipo = TipoTramo.VALVULA
+        llega.valvula = TipoValvula.PRV
+        val = cantidades(met.calcular(red), "Válvula")
+        de_subunidad = sum(v for k, v in val.items() if "subunidad" in k)
+        self.assertEqual(de_subunidad, antes - 1)
 
 
 class TestAccesorios(unittest.TestCase):
@@ -161,11 +188,12 @@ class TestAccesorios(unittest.TestCase):
         red.add_nodo(Nodo("Z", TipoNodo.UNION, 52, 30, 100))
         red.add_tramo(Tramo("S", TipoTramo.SECUNDARIA, "Y", "Z", 30, tuberia=PORTA))
         acc = cantidades(met.calcular(red), "Accesorio")
-        self.assertEqual(acc.get("Tee PVC 90 mm"), 1)
+        # la derivación S es de 63 mm: la tee es reductora
+        self.assertEqual(acc.get("Tee reductora PVC 90 mm × 63 mm"), 1)
         self.assertEqual(acc.get("Tapón PVC 63 mm"), 2)       # Z y X, ciegos
 
     def test_se_pueden_omitir(self):
-        m = met.calcular(red_tipo(), accesorios=False)
+        m = met.calcular(red_tipo(), accesorios=False, valvula_subunidad="")
         self.assertEqual(cantidades(m, "Accesorio"), {})
         self.assertFalse(any(p.estimado for p in m.partidas))
 
@@ -173,6 +201,47 @@ class TestAccesorios(unittest.TestCase):
         m = met.calcular(red_tipo())
         self.assertTrue(all(p.estimado for p in m.por_categoria("Accesorio")))
         self.assertIn("*", met.tabla_html(m))
+
+
+class TestPiezasYQuiebres(unittest.TestCase):
+
+    def test_tubos_de_pvc_sin_union(self):
+        m = met.calcular(red_tipo())
+        piezas = cantidades(m, "Pieza")
+        self.assertEqual(piezas.get("Tubos de 6 m de PVC C-7.5 90 mm"), math.ceil(200 / 6))
+        acc = cantidades(m, "Accesorio")
+        self.assertFalse(any(d.startswith("Unión PVC") for d in acc))
+
+    def test_rollos_y_uniones_del_lateral(self):
+        red = red_tipo()
+        # un lateral de 3 tramos de 200 m: 600 m con rollos de 400, una unión
+        for i in range(1, 4):
+            red.tramos[f"Q1L{i}"].longitud = 200.0
+        m = met.calcular(red)
+        nombre = f"Unión {LATERAL.material} {LATERAL.nominal}"
+        self.assertEqual(cantidades(m, "Accesorio").get(nombre), 1)
+        rollos = [d for d in cantidades(m, "Pieza") if d.startswith("Rollos de 400 m")]
+        self.assertTrue(rollos)
+
+    def test_el_desperdicio_entra_en_las_piezas(self):
+        m = met.calcular(red_tipo(), desperdicio_pct=10.0)
+        self.assertEqual(cantidades(m, "Pieza").get("Tubos de 6 m de PVC C-7.5 90 mm"),
+                         math.ceil(220 / 6 - 1e-9))
+
+    def test_codos_dentro_de_un_tramo(self):
+        quiebre = {"M2": [(52, 0), (52, 50), (100, 50), (100, 100)]}
+        acc = cantidades(met.calcular(red_tipo(), vertices=quiebre), "Accesorio")
+        sin = cantidades(met.calcular(red_tipo()), "Accesorio")
+        self.assertEqual(acc.get("Codo 90° PVC 90 mm", 0) - sin.get("Codo 90° PVC 90 mm", 0), 2)
+
+    def test_pieza_comercial(self):
+        from agroft_hidraulica.core.catalogo import catalogo_por_defecto
+
+        cat = catalogo_por_defecto()
+        pe = next(t for t in cat.filtrar("PE 100") if t.nominal == "160 mm")
+        self.assertEqual(met.pieza_comercial(pe), ("tira", 12.0))
+        hydro = next(t for t in cat.filtrar("Rivulis Hydro PC") if t.nominal == "17 mm")
+        self.assertEqual(met.pieza_comercial(hydro), ("rollo", 350.0))
 
 
 class TestSectores(unittest.TestCase):
@@ -202,7 +271,7 @@ class TestSectores(unittest.TestCase):
     def test_filas_por_sector_llevan_la_columna(self):
         m = met.calcular(red_tipo(), sector_nodo={"Q1E1": "S1"})
         filas = m.filas(por_sector=True)
-        self.assertEqual(filas[0][0], "Sector")
+        self.assertEqual(filas[0][0], "Subunidad")
         self.assertEqual(met.calcular(red_tipo()).filas()[0][0], "Categoría")
 
 
@@ -217,7 +286,7 @@ class TestArchivos(unittest.TestCase):
         met.escribir_csv(self.m, ruta)
         with open(ruta, encoding="utf-8-sig") as fh:
             filas = list(csv.reader(fh, delimiter=";"))
-        self.assertEqual(filas[0][0], "Sector")
+        self.assertEqual(filas[0][0], "Subunidad")
         self.assertTrue(any("200,00" in f for fila in filas for f in fila))
 
     def test_xlsx_es_un_zip_valido(self):
@@ -234,7 +303,7 @@ class TestArchivos(unittest.TestCase):
         ruta = os.path.join(self.dir, "m.xlsx")
         met.escribir_xlsx(self.m, ruta)
         libro = openpyxl.load_workbook(ruta)
-        self.assertEqual(libro.sheetnames[:2], ["Metrado", "Por sector"])
+        self.assertEqual(libro.sheetnames[:2], ["Metrado", "Por subunidad"])
         hoja = libro["Metrado"]
         self.assertEqual(hoja["A1"].value, "Categoría")
         self.assertTrue(hoja["A1"].font.b)

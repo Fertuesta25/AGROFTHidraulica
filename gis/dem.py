@@ -23,8 +23,23 @@ if FORMATO_VALOR is None:  # QGIS 4: Qgis.RasterIdentifyFormat.Value
     FORMATO_VALOR = Qgis.RasterIdentifyFormat.Value
 
 
+#: Lado de las teselas que se leen de una vez, en píxeles.
+TESELA = 256
+#: Cuántas teselas se guardan: 64 de 256×256 son unos 16 MB en float32.
+TESELAS_EN_MEMORIA = 64
+
+
 class MuestreadorDEM:
-    """Muestrea cotas de un raster, transformando el CRS cuando hace falta."""
+    """Muestrea cotas de un raster, transformando el CRS cuando hace falta.
+
+    **Por bloques.** Preguntar al proveedor píxel a píxel (`identify`) cuesta
+    una llamada por punto, y un perfil cada 5 m de una conducción de 10 km o
+    las cotas de 50 000 nodos son decenas de miles de llamadas. Aquí el MDE se
+    lee en teselas de 256×256 píxeles que se guardan en memoria: los puntos
+    vecinos, que es lo que se pide siempre, caen casi todos en la misma tesela.
+    El valor es el del píxel que contiene el punto, el mismo que da
+    `identify`; si el proveedor no sabe leer bloques, se vuelve a `identify`.
+    """
 
     def __init__(self, dem: QgsRasterLayer, crs_origen=None, banda: int = 1):
         self.dem = dem
@@ -35,9 +50,63 @@ class MuestreadorDEM:
             self._transform = QgsCoordinateTransform(
                 crs_origen, dem.crs(), QgsProject.instance()
             )
+        self._teselas = {}
+        self._por_bloques = True
+        try:
+            self._ext = dem.extent()
+            self._rx = float(dem.rasterUnitsPerPixelX())
+            self._ry = float(dem.rasterUnitsPerPixelY())
+            self._ancho = int(dem.width())
+            self._alto = int(dem.height())
+            if self._rx <= 0 or self._ry <= 0 or self._ancho <= 0 or self._alto <= 0:
+                self._por_bloques = False
+        except Exception:  # noqa: BLE001  un raster raro: píxel a píxel
+            self._por_bloques = False
+
+    def _tesela(self, tx: int, ty: int):
+        clave = (tx, ty)
+        bloque = self._teselas.get(clave)
+        if bloque is not None:
+            return bloque
+        from qgis.core import QgsRectangle
+
+        c0, r0 = tx * TESELA, ty * TESELA
+        c1, r1 = min(self._ancho, c0 + TESELA), min(self._alto, r0 + TESELA)
+        x0 = self._ext.xMinimum() + c0 * self._rx
+        x1 = self._ext.xMinimum() + c1 * self._rx
+        y0 = self._ext.yMaximum() - r0 * self._ry
+        y1 = self._ext.yMaximum() - r1 * self._ry
+        bloque = self.provider.block(self.banda, QgsRectangle(x0, y1, x1, y0), c1 - c0, r1 - r0)
+        if bloque is None or not bloque.isValid():
+            raise RuntimeError("el proveedor no devolvió el bloque")
+        if len(self._teselas) >= TESELAS_EN_MEMORIA:
+            self._teselas.pop(next(iter(self._teselas)))
+        self._teselas[clave] = bloque
+        return bloque
+
+    def _cota_por_bloque(self, p) -> Optional[float]:
+        import math
+
+        col = math.floor((p.x() - self._ext.xMinimum()) / self._rx)
+        fila = math.floor((self._ext.yMaximum() - p.y()) / self._ry)
+        if col < 0 or fila < 0 or col >= self._ancho or fila >= self._alto:
+            return None
+        bloque = self._tesela(col // TESELA, fila // TESELA)
+        c, f = col % TESELA, fila % TESELA
+        if bloque.isNoData(f, c):
+            return None
+        v = float(bloque.value(f, c))
+        if v != v:
+            return None
+        return v
 
     def cota(self, punto: QgsPointXY) -> Optional[float]:
         p = self._transform.transform(punto) if self._transform else punto
+        if self._por_bloques:
+            try:
+                return self._cota_por_bloque(p)
+            except Exception:  # noqa: BLE001  se vuelve a identify y no se insiste
+                self._por_bloques = False
         res = self.provider.identify(p, FORMATO_VALOR)
         if not res.isValid():
             return None

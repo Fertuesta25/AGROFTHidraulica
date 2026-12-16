@@ -46,6 +46,18 @@ class Caja:
     def contiene(self, x, y):
         return self.x0 - 1e-9 <= x <= self.x1 + 1e-9 and self.y0 - 1e-9 <= y <= self.y1 + 1e-9
 
+    def xMinimum(self):
+        return self.x0
+
+    def xMaximum(self):
+        return self.x1
+
+    def yMinimum(self):
+        return self.y0
+
+    def yMaximum(self):
+        return self.y1
+
     def contains(self, punto):
         return self.contiene(punto.x(), punto.y())
 
@@ -697,6 +709,12 @@ class Capa:
     # --- lo que una capa de verdad expone al duplicarla en otro grupo
     def source(self):
         return self.uri
+
+    def providerType(self):
+        """«memory» para las capas en memoria («Polygon?crs=…»), «ogr» para archivos."""
+        fuente = str(self.uri or "")
+        return "memory" if "?" in fuente and "|" not in fuente and "." not in fuente.split("?")[0] \
+            else "ogr"
 
     def isValid(self):
         return self.valida and self._valida_uri
@@ -1667,18 +1685,18 @@ CAMPOS_NODOS = [
     "id", "tipo", "etiqueta", "subunidad", "cota", "emisor", "q_nom_lh",
     "p_req", "carga_fija",
     "niv_ini", "niv_min", "niv_max", "diam_tq", "vol_min",
-    "demanda_ls", "presion", "carga", "q_emit_lh", "q_pct", "estado_em",
+    "demanda_ls", "presion", "carga", "q_emit_lh", "q_pct", "estado_em", "n_emis",
 ]
 CAMPOS_TRAMOS = [
     "fid",
     "id", "tipo", "etiqueta", "subunidad", "nodo_ini", "nodo_fin", "longitud",
     "material", "clase", "nominal", "di_mm", "c_hw", "rug_mm", "costo_m",
     "k_local", "abierto", "valvula", "consigna", "diam_val", "curva_val",
-    "curva", "vel_bomba", "efic_bomba",
+    "curva", "vel_bomba", "efic_bomba", "f_salidas",
     "q_ls", "v_ms", "hf_m", "hf_c_m", "hf_l_m", "j_mkm",
 ]
 CAMPOS_SECTORES = [
-    "fid", "id", "nombre", "cultivo", "turno", "area_ha", "retiro_m", "notas"
+    "fid", "id", "nombre", "cultivo", "turno", "area_ha", "retiro_m", "notas", "orden", "lote"
 ]
 CAMPOS_CALLES = [
     "fid", "id", "tipo", "direccion", "ancho_m", "largo_m", "area_ha", "lote"

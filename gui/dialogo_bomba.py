@@ -38,8 +38,10 @@ from qgis.PyQt.QtWidgets import (
 from ..compat import buscar_enum, qt
 from ..core import npsh as npsh_mod
 from ..core import unidades as uni
-from ..core.bomba import CurvaBomba
+from ..core.bomba import SIN_MARCA, CurvaBomba, marca_de
 from . import grafico_bomba as graf
+from . import estilo
+from ..core.i18n import tr
 
 BOTON_OK = buscar_enum(QDialogButtonBox, "Ok")
 BOTON_CANCELAR = buscar_enum(QDialogButtonBox, "Cancel")
@@ -84,6 +86,22 @@ def leer_tabla_pegada(texto: str) -> List[List[str]]:
 TOOLTIP = qt("ToolTipRole")
 
 
+def filas_de(curva: CurvaBomba, tolerancia: float = 1e-6):
+    """Los (q, h) de la tabla: la H-Q y, si la ficha da el rendimiento o el NPSH
+    en otros caudales dentro de la curva, esos caudales con la altura de la H-Q."""
+    from ..core.bomba import _interpolar
+
+    pts = curva.ordenada()
+    if len(pts) < 2:
+        return pts
+    q0, q1 = pts[0][0], pts[-1][0]
+    filas = list(pts)
+    for q, _v in list(curva.rendimientos) + list(curva.npshr):
+        if q0 <= q <= q1 and all(abs(q - x) > tolerancia for x, _h in filas):
+            filas.append((q, _interpolar(pts, q)))
+    return sorted(filas)
+
+
 def _coincide(bomba, filtro: str) -> bool:
     """¿La bomba casa con lo que se escribió en el filtro?
 
@@ -92,7 +110,7 @@ def _coincide(bomba, filtro: str) -> bool:
     """
     if not filtro:
         return True
-    texto = f"{bomba.nombre} {bomba.ficha}".lower()
+    texto = f"{bomba.nombre} {marca_de(bomba)} {bomba.ficha}".lower()
     return all(palabra in texto for palabra in filtro.split())
 
 
@@ -102,7 +120,7 @@ class DialogoBomba(QDialog):
     def __init__(self, padre, curva: Optional[CurvaBomba] = None, catalogo=None,
                  velocidad: float = 1.0, altitud: float = 0.0):
         super().__init__(padre)
-        self.setWindowTitle("Curva de la bomba desde su ficha técnica")
+        self.setWindowTitle(tr("Curva de la bomba desde su ficha técnica"))
         self.setMinimumSize(940, 560)
         self.catalogo = catalogo
         self._velocidad = velocidad or 1.0
@@ -147,13 +165,18 @@ class DialogoBomba(QDialog):
 
         f = QFormLayout()
         self.txt_nombre = QLineEdit()
-        self.txt_nombre.setPlaceholderText("marca y modelo, p. ej. Pedrollo 4BLOCK 4/12")
+        self.txt_nombre.setPlaceholderText(tr("marca y modelo, p. ej. Pedrollo 4BLOCK 4/12"))
         self.txt_nombre.textChanged.connect(self._refrescar)
-        f.addRow("Bomba:", self.txt_nombre)
+        f.addRow(tr("Bomba:"), self.txt_nombre)
+
+        self.txt_marca = QLineEdit()
+        self.txt_marca.setPlaceholderText(tr("Pedrollo, Hidrostal, Grundfos… (agrupa el catálogo)"))
+        self.txt_marca.setAccessibleName("Marca de la bomba")
+        f.addRow(tr("Marca:"), self.txt_marca)
 
         self.txt_ficha = QLineEdit()
-        self.txt_ficha.setPlaceholderText("impulsor, rpm, potencia… lo que diga la ficha")
-        f.addRow("Datos de la ficha:", self.txt_ficha)
+        self.txt_ficha.setPlaceholderText(tr("impulsor, rpm, potencia… lo que diga la ficha"))
+        f.addRow(tr("Datos de la ficha:"), self.txt_ficha)
 
         unidades = QHBoxLayout()
         self.cmb_uq = QComboBox()
@@ -163,9 +186,9 @@ class DialogoBomba(QDialog):
         self.cmb_uh = QComboBox()
         self.cmb_uh.addItems(uni.nombres(uni.ALTURA))
         self.cmb_uh.currentIndexChanged.connect(self._al_cambiar_unidades)
-        unidades.addWidget(QLabel("Caudal en"))
+        unidades.addWidget(QLabel(tr("Caudal en")))
         unidades.addWidget(self.cmb_uq, 1)
-        unidades.addWidget(QLabel("altura en"))
+        unidades.addWidget(QLabel(tr("altura en")))
         unidades.addWidget(self.cmb_uh, 1)
         f.addRow(unidades)
         v.addLayout(f)
@@ -209,37 +232,37 @@ class DialogoBomba(QDialog):
         return w
 
     def _grupo_npsh(self) -> QGroupBox:
-        g = QGroupBox("NPSH disponible en la instalación")
+        g = QGroupBox(tr("NPSH disponible en la instalación"))
         g.setToolTip(
-            "El NPSH requerido lo da la bomba; el disponible lo pone la "
+            tr("El NPSH requerido lo da la bomba; el disponible lo pone la "
             "instalación. Si el disponible no supera al requerido, la bomba "
-            "cavita por muy buena que sea."
+            "cavita por muy buena que sea.")
         )
         f = QFormLayout(g)
         self.spn_altitud = _spin(0.0, 5000.0, 0.0, 50.0, 0, "m.s.n.m.")
         self.spn_altitud.setToolTip(
-            "A mayor altitud, menos presión atmosférica empuja el agua hacia el "
-            "rodete: al nivel del mar son 10.33 m y a 3 400 m, 6.79 m."
+            tr("A mayor altitud, menos presión atmosférica empuja el agua hacia el "
+            "rodete: al nivel del mar son 10.33 m y a 3 400 m, 6.79 m.")
         )
         self.spn_altitud.valueChanged.connect(self._refrescar)
-        f.addRow("Altitud:", self.spn_altitud)
+        f.addRow(tr("Altitud:"), self.spn_altitud)
 
         self.spn_temp = _spin(1.0, 60.0, 20.0, 1.0, 0, "°C")
-        self.spn_temp.setToolTip("Temperatura del agua: sube la presión de vapor.")
+        self.spn_temp.setToolTip(tr("Temperatura del agua: sube la presión de vapor."))
         self.spn_temp.valueChanged.connect(self._refrescar)
-        f.addRow("Temperatura del agua:", self.spn_temp)
+        f.addRow(tr("Temperatura del agua:"), self.spn_temp)
 
         self.spn_succion = _spin(-20.0, 30.0, 0.0, 0.5, 2, "m")
         self.spn_succion.setToolTip(
-            "Altura del eje de la bomba SOBRE el nivel del agua. Positiva si la "
-            "bomba aspira; negativa si está ahogada o sumergida."
+            tr("Altura del eje de la bomba SOBRE el nivel del agua. Positiva si la "
+            "bomba aspira; negativa si está ahogada o sumergida.")
         )
         self.spn_succion.valueChanged.connect(self._refrescar)
-        f.addRow("Eje sobre el agua:", self.spn_succion)
+        f.addRow(tr("Eje sobre el agua:"), self.spn_succion)
 
         self.spn_hf_succion = _spin(0.0, 30.0, 0.5, 0.1, 2, "m")
         self.spn_hf_succion.valueChanged.connect(self._refrescar)
-        f.addRow("Pérdida en la succión:", self.spn_hf_succion)
+        f.addRow(tr("Pérdida en la succión:"), self.spn_hf_succion)
 
         self.lbl_npsh = QLabel()
         self.lbl_npsh.setWordWrap(True)
@@ -247,25 +270,25 @@ class DialogoBomba(QDialog):
         return g
 
     def _grupo_catalogo(self) -> QGroupBox:
-        g = QGroupBox("Catálogo de bombas")
+        g = QGroupBox(tr("Catálogo de bombas"))
         h = QHBoxLayout(g)
         # con las 63 curvas de fábrica el desplegable se hace largo: se filtra
         # escribiendo, que es más rápido que bajar por la lista
         self.txt_filtro = QLineEdit()
-        self.txt_filtro.setPlaceholderText("filtrar: F 50, 5.5 kW, DN 65…")
+        self.txt_filtro.setPlaceholderText(tr("filtrar: F 50, 5.5 kW, DN 65…"))
         self.txt_filtro.setMaximumWidth(190)
         self.txt_filtro.textChanged.connect(self._recargar_catalogo)
         h.addWidget(self.txt_filtro)
         self.cmb_catalogo = QComboBox()
         self.cmb_catalogo.setToolTip(
-            "Bombas guardadas en su perfil de QGIS, más las que trae el plugin, "
-            "disponibles en cualquier proyecto."
+            tr("Bombas guardadas en su perfil de QGIS, más las que trae el plugin, "
+            "disponibles en cualquier proyecto.")
         )
         h.addWidget(self.cmb_catalogo, 1)
-        b_cargar = QPushButton("Cargar")
+        b_cargar = QPushButton(tr("Cargar"))
         b_cargar.clicked.connect(self.cargar_del_catalogo)
         h.addWidget(b_cargar)
-        b_guardar = QPushButton("Guardar en el catálogo")
+        b_guardar = QPushButton(tr("Guardar en el catálogo"))
         b_guardar.clicked.connect(self.guardar_en_catalogo)
         h.addWidget(b_guardar)
         return g
@@ -310,8 +333,8 @@ class DialogoBomba(QDialog):
         filas = leer_tabla_pegada(texto)
         if not filas:
             self.lbl_problemas.setText(
-                "El portapapeles está vacío. Copie la tabla de la ficha y vuelva "
-                "a pulsar «Pegar ficha»."
+                tr("El portapapeles está vacío. Copie la tabla de la ficha y vuelva "
+                "a pulsar «Pegar ficha».")
             )
             return
         # una cabecera pegada por error no tiene números en la primera celda
@@ -335,13 +358,19 @@ class DialogoBomba(QDialog):
         de verdad los trae. Interpolarlos para rellenar la columna sería
         devolverle al usuario, como dato suyo, un número que se inventó el
         plugin: en el punto de cierre no hay rendimiento que valga.
+
+        Si la ficha da el rendimiento o el NPSH en otros caudales que la H-Q
+        (las Hidrostal, leídas de las isolíneas), esos caudales entran como
+        filas propias con la altura de la curva en ese caudal: así se conserva
+        el dato medido, y lo único que se interpola es la H-Q, que es continua.
         """
         uq, uh = self.cmb_uq.currentText(), self.cmb_uh.currentText()
         rend = {round(q, 12): e for q, e in curva.rendimientos}
         npshr = {round(q, 12): v for q, v in curva.npshr}
+        filas = filas_de(curva)
         self.tabla.blockSignals(True)
         self.tabla.setRowCount(0)
-        for q, h in curva.ordenada():
+        for q, h in filas:
             fila = self.tabla.rowCount()
             self.tabla.insertRow(fila)
             self._poner(fila, 0, _num(uni.desde_si(q, uq, uni.CAUDAL)))
@@ -354,9 +383,12 @@ class DialogoBomba(QDialog):
         self.tabla.blockSignals(False)
         self.txt_nombre.setText(curva.nombre)
         self.txt_ficha.setText(getattr(curva, "ficha", ""))
+        m = marca_de(curva)
+        self.txt_marca.setText("" if m == SIN_MARCA else m)
         # de dónde salió, para poder devolverla con su potencia y su
         # rendimiento si el usuario no la toca
         self._cargada = curva
+        self._filas_cargadas = filas
         self._filas_vacias(2)
 
     def _al_cambiar_unidades(self, *_a):
@@ -395,14 +427,14 @@ class DialogoBomba(QDialog):
                 q = uni.a_si(uni.leer_numero(celdas[0]), uq, uni.CAUDAL)
                 h = uni.a_si(uni.leer_numero(celdas[1]), uh, uni.ALTURA)
             except ValueError:
-                avisos.append(f"Fila {fila + 1}: el caudal o la altura no son números.")
+                avisos.append(tr("Fila {fila_1}: el caudal o la altura no son números.").format(fila_1=fila + 1))
                 continue
             hq.append((q, h))
             if celdas[2]:
                 try:
                     e = uni.leer_numero(celdas[2])
                 except ValueError:
-                    avisos.append(f"Fila {fila + 1}: el rendimiento no es un número.")
+                    avisos.append(tr("Fila {fila_1}: el rendimiento no es un número.").format(fila_1=fila + 1))
                 else:
                     if e > 1.0:
                         e /= 100.0
@@ -410,13 +442,13 @@ class DialogoBomba(QDialog):
                         rend.append((q, e))
                     else:
                         avisos.append(
-                            f"Fila {fila + 1}: el rendimiento debe estar entre 0 y 100%."
+                            tr("Fila {fila_1}: el rendimiento debe estar entre 0 y 100%.").format(fila_1=fila + 1)
                         )
             if celdas[3]:
                 try:
                     npshr.append((q, uni.leer_numero(celdas[3])))
                 except ValueError:
-                    avisos.append(f"Fila {fila + 1}: el NPSH requerido no es un número.")
+                    avisos.append(tr("Fila {fila_1}: el NPSH requerido no es un número.").format(fila_1=fila + 1))
         return sorted(hq), sorted(rend), sorted(npshr), avisos
 
     def _texto(self, fila: int, columna: int) -> str:
@@ -437,6 +469,7 @@ class DialogoBomba(QDialog):
             rendimientos=rend,
             npshr=npshr,
             ficha=self.txt_ficha.text().strip(),
+            marca=self.txt_marca.text().strip(),
         )
         return self._con_la_procedencia(curva)
 
@@ -452,14 +485,22 @@ class DialogoBomba(QDialog):
             return curva
         if curva.nombre.strip() != origen.nombre.strip():
             return curva
-        if len(curva.puntos) != len(origen.puntos):
+        referencia = getattr(self, "_filas_cargadas", None) or origen.ordenada()
+        if len(curva.puntos) != len(referencia):
             return curva
-        for (qa, ha), (qb, hb) in zip(curva.ordenada(), origen.ordenada()):
-            if abs(qa - qb) > 1e-9 or abs(ha - hb) > 1e-6:
+        for (qa, ha), (qb, hb) in zip(curva.ordenada(), referencia):
+            # la tabla enseña 2 decimales (4 por debajo de 1): lo que se pierde
+            # al escribirla no cuenta como tocar el número
+            if abs(qa - qb) > 1e-9 + 0.006 * abs(qb) or abs(ha - hb) > 0.006 + 0.006 * abs(hb):
                 return curva
         curva.potencia_kw = origen.potencia_kw
         curva.rendimiento_max = origen.rendimiento_max
         curva.fuente = origen.fuente
+        curva.rpm = origen.rpm
+        curva.marca = curva.marca or origen.marca
+        if len(referencia) != len(origen.puntos):
+            # las filas añadidas para el rendimiento no son de la ficha
+            curva.puntos = list(origen.ordenada())
         return curva
 
     # -- refresco ----------------------------------------------------------
@@ -498,10 +539,9 @@ class DialogoBomba(QDialog):
     def _mensaje_npsh(self, curva, disponible: float):
         if curva is None or not curva.npshr:
             self.lbl_npsh.setText(
-                f"NPSH disponible: <b>{disponible:.2f} m</b>. Escriba la columna "
-                "NPSHr de la ficha para comprobar la cavitación."
+                tr("NPSH disponible: <b>{disponible:.2f} m</b>. Escriba la columna NPSHr de la ficha para comprobar la cavitación.").format(disponible=disponible)
             )
-            self.lbl_npsh.setStyleSheet("color:#475569")
+            self.lbl_npsh.setStyleSheet(estilo.css("secundario"))
             return
         peor = max(v for _, v in curva.npshr)
         caudal = max(q for q, _ in curva.npshr)
@@ -513,33 +553,31 @@ class DialogoBomba(QDialog):
             temperatura_c=self.spn_temp.value(),
             caudal_m3s=caudal,
         )
-        colores = {"cavita": "#b91c1c", "justo": "#b45309", "ok": "#166534"}
+        colores = {"cavita": estilo.color("error"), "justo": estilo.color("aviso"),
+                   "ok": estilo.color("ok")}
         veredictos = {
             "cavita": "cavita: no llega el NPSH disponible",
             "justo": "margen justo: conviene dejar 0.5 m o el 30% del requerido",
             "ok": "margen suficiente",
         }
-        self.lbl_npsh.setStyleSheet(f"color:{colores.get(res.veredicto, '#475569')}")
+        self.lbl_npsh.setStyleSheet(f"color:{colores.get(res.veredicto, estilo.color('secundario'))}")
         self.lbl_npsh.setToolTip("\n".join(res.desglose() + res.mensajes))
         self.lbl_npsh.setText(
-            f"Disponible <b>{res.npsh_disponible:.2f} m</b> · requerido "
-            f"<b>{res.npsh_requerido:.2f} m</b> en el caudal más alto de la ficha "
-            f"({caudal * 1000:.1f} L/s) · margen <b>{res.margen:+.2f} m</b><br>"
-            f"{veredictos.get(res.veredicto, '')}"
+            tr("Disponible <b>{res_npsh_disponibl:.2f} m</b> · requerido <b>{res_npsh_requerido:.2f} m</b> en el caudal más alto de la ficha ({caudal_1000:.1f} L/s) · margen <b>{res_margen:+.2f} m</b><br>{veredictos_get_res}").format(res_npsh_disponibl=res.npsh_disponible, res_npsh_requerido=res.npsh_requerido, caudal_1000=caudal * 1000, res_margen=res.margen, veredictos_get_res=veredictos.get(res.veredicto, ''))
         )
 
     def _pintar_avisos(self, avisos: List[str]):
         if not avisos:
-            self.lbl_problemas.setStyleSheet("color:#166534")
-            self.lbl_problemas.setText("La curva es coherente.")
+            self.lbl_problemas.setStyleSheet(estilo.css("ok"))
+            self.lbl_problemas.setText(tr("La curva es coherente."))
             return
-        self.lbl_problemas.setStyleSheet("color:#b45309")
+        self.lbl_problemas.setStyleSheet(estilo.css("aviso"))
         self.lbl_problemas.setText(" · ".join(avisos[:3]))
 
     # -- catálogo ----------------------------------------------------------
 
     def _recargar_catalogo(self, *_a):
-        """Rellena el desplegable: primero las suyas, luego las de fábrica.
+        """Rellena el desplegable: primero las suyas, luego las de fábrica por marca.
 
         Van separadas porque son cosas distintas: las suyas las tecleó usted de
         una ficha y las puede borrar; las de fábrica vienen con el plugin y se
@@ -555,7 +593,13 @@ class DialogoBomba(QDialog):
         propias = [b for b in self.catalogo.bombas if not b.de_fabrica]
         fabrica = [b for b in self.catalogo.bombas if b.de_fabrica]
         puestas = 0
-        for titulo, grupo in (("Mis bombas", propias), ("Con el plugin", fabrica)):
+        grupos = [("Mis bombas", propias)]
+        marcas = {}
+        for b in fabrica:
+            marcas.setdefault(marca_de(b), []).append(b)
+        for m in sorted(marcas, key=str.lower):
+            grupos.append((f"Con el plugin · {m}", marcas[m]))
+        for titulo, grupo in grupos:
             visibles = [b for b in grupo if _coincide(b, filtro)]
             if not visibles:
                 continue
@@ -578,7 +622,7 @@ class DialogoBomba(QDialog):
                     )
                 puestas += 1
         if not puestas:
-            self.cmb_catalogo.addItem(f"(nada coincide con «{filtro}»)", None)
+            self.cmb_catalogo.addItem(tr("(nada coincide con «{filtro}»)").format(filtro=filtro), None)
 
     def cargar_del_catalogo(self):
         nombre = self.cmb_catalogo.currentData()
@@ -594,14 +638,14 @@ class DialogoBomba(QDialog):
 
         curva = self.curva()
         if curva is None:
-            self.lbl_problemas.setText("No hay curva que guardar.")
+            self.lbl_problemas.setText(tr("No hay curva que guardar."))
             return
         if self.catalogo is None:
             from ..core.bomba import CatalogoBombas
 
             self.catalogo = CatalogoBombas()
         ok, mensaje = almacen.anadir_bomba(self.catalogo, curva)
-        self.lbl_problemas.setStyleSheet("color:#166534" if ok else "color:#b91c1c")
+        self.lbl_problemas.setStyleSheet(estilo.css("ok" if ok else "error"))
         self.lbl_problemas.setText(mensaje)
         self._recargar_catalogo()
 

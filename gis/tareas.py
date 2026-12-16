@@ -22,12 +22,12 @@ from typing import Callable, Optional
 
 
 def _registrar(texto: str) -> None:
-    """Al registro de mensajes de QGIS, pestaña «AGROFT Hidráulica»."""
+    """Al registro de mensajes de QGIS, pestaña «AGROFT Riego»."""
     try:
         from qgis.core import Qgis, QgsMessageLog
 
         nivel = getattr(Qgis, "Critical", None) or Qgis.MessageLevel.Critical
-        QgsMessageLog.logMessage(texto, "AGROFT Hidráulica", nivel)
+        QgsMessageLog.logMessage(texto, "AGROFT Riego", nivel)
     except Exception:  # noqa: BLE001
         print(texto)
 

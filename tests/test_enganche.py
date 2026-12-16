@@ -74,6 +74,9 @@ class AjusteCapa:
     def enabled(self):
         return self.habilitado
 
+    def setEnabled(self, v):
+        self.habilitado = v
+
     def __repr__(self):
         return f"Ajuste({self.habilitado}, tipos={self.tipos}, tol={self.tolerancia})"
 
@@ -141,6 +144,12 @@ class ConfigFalsa:
     def tolerance(self):
         return self.tolerancia
 
+    def units(self):
+        return self.unidades
+
+    def typeFlag(self):
+        return self.tipos
+
     def individualLayerSettings(self, capa=None):
         if capa is None:
             return {c: a for c, a in _CAPAS_POR_AJUSTE(self)}
@@ -148,8 +157,10 @@ class ConfigFalsa:
 
 
 def _CAPAS_POR_AJUSTE(config):
+    # como QGIS: el puntero a la capa del proyecto si sigue en él
+    capas = ProyectoFalso.instance().capas
     for cid, ajuste in config.por_capa.items():
-        yield CapaFalsa(cid), ajuste
+        yield capas.get(cid) or CapaFalsa(cid), ajuste
 
 
 class ToleranciaFalsa:
@@ -557,6 +568,49 @@ class TestEnganche(unittest.TestCase):
         self.assertFalse(cfg.habilitado)
         self.assertEqual(cfg.tolerancia, 3.0)
         self.assertTrue(cfg.por_capa["catastro"].habilitado)
+
+    def test_restaurar_no_toca_la_copia_guardada_tras_cerrar_capas(self):
+        """El cierre de 0.48.2 al pulsar «Cerrar capas de resultados».
+
+        La copia de la configuración que se guardaba al activar se quedaba con
+        punteros a las capas que se cerraban después; pedirle sus capas al
+        restaurar tocaba memoria liberada (access violation en _purgar). Aquí
+        toda copia hecha durante `activar` revienta si se le piden sus capas
+        después: restaurar solo puede usar la configuración vigente.
+        """
+        copias = []
+
+        class Vigilada(ConfigFalsa):
+            envenenada = False
+
+            def copia(self):
+                otra = super().copia()
+                copias.append(otra)
+                return otra
+
+            def individualLayerSettings(self, capa=None):
+                if self.envenenada:
+                    raise SystemExit("se leyeron las capas de una copia vieja")
+                return super().individualLayerSettings(capa)
+
+        enganche_mod.QgsSnappingConfig = Vigilada
+        self.proyecto.config = Vigilada()
+        self.proyecto.config.por_capa["catastro"] = AjusteCapa(True, 1, 3.0, "px")
+        self.proyecto.config.tolerancia = 3.0
+        self.enganche.activar([self.nodos, self.tramos], tolerancia=15.0)
+        for c in copias:
+            c.envenenada = True
+        copias.clear()
+        # se cierran capas mientras la herramienta sigue activa
+        del self.proyecto.capas["catastro"]
+        self.proyecto.config = self.proyecto.config.copia()
+        self.proyecto.config.envenenada = False
+        self.proyecto.config.por_capa.pop("catastro", None)
+        self.enganche.restaurar()
+        cfg = self.proyecto.config
+        self.assertEqual(cfg.tolerancia, 3.0)
+        self.assertNotIn("catastro", cfg.por_capa)
+        self.assertFalse(cfg.por_capa["red_nodos"].habilitado)
 
     def test_activar_dos_veces_recuerda_el_estado_original(self):
         """Cambiar de herramienta no debe guardar el estado que puso el plugin."""

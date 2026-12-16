@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional
 
+from .hidraulica import viscosidad_relativa
 from .red import TIPOS_FUENTE, ModoEmisor, Red, TipoNodo, TipoValvula
 
 
@@ -92,10 +93,12 @@ def longitud_equivalente(tramo, p) -> float:
     es una igualdad, no una aproximación. Y es además como se ha mayorado toda
     la vida en el diseño de riego: «añada un 10% de longitud por accesorios».
     """
-    largo = tramo.longitud
+    largo = tramo.longitud_hidraulica
     if not p.incluir_perdidas_locales or tramo.k_local > 0:
         return largo
-    return largo * (1.0 + p.factor_perdidas_locales)
+    from .red import factor_locales
+
+    return largo * (1.0 + factor_locales(p, tramo))
 
 
 def _lleva_emitter(nodo, modo: ModoEmisor) -> bool:
@@ -114,8 +117,28 @@ def _lleva_emitter(nodo, modo: ModoEmisor) -> bool:
     return not nodo.emisor.autocompensante
 
 
-def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]:
-    """Genera el .INP. Devuelve una lista de avisos (no errores fatales)."""
+def _curva_rendimiento(tramo):
+    """(caudal L/s, rendimiento %) para la curva de rendimiento de la bomba.
+
+    La de la ficha si la trae, escalada al rendimiento indicado en el tramo
+    para que su máximo sea ese; si no, una constante hasta el caudal máximo.
+    """
+    curva = tramo.bomba
+    objetivo = 100.0 * tramo.eficiencia_bomba
+    puntos = [(q * 1000.0, 100.0 * e) for q, e in sorted(getattr(curva, "rendimientos", []) or [])
+              if q > 0 and e > 0]
+    if len(puntos) >= 2:
+        maximo = max(e for _q, e in puntos)
+        return [(q, min(100.0, e * objetivo / maximo)) for q, e in puntos]
+    q_max = max(curva.q_max() * 1000.0, 1e-3)
+    return [(0.0, objetivo), (q_max, objetivo)]
+
+
+def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None, eps=None) -> List[str]:
+    """Genera el .INP. Devuelve una lista de avisos (no errores fatales).
+
+    `eps`: un `core.inp_eps.ProgramaEPS` para escribir todos los turnos como
+    simulación de período extendido (patrones, demandas por turno y tiempos)."""
     avisos: List[str] = []
     p = red.parametros
     lineas: List[str] = []
@@ -123,9 +146,28 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
 
     A("[TITLE]")
     A(titulo or p.nombre)
-    A(f";Generado por AGROFT HIDRAULICA - modo emisor: {p.modo_emisor.value}")
+    A(f";Generado por AGROFT RIEGO - modo emisor: {p.modo_emisor.value}")
     A("")
 
+    # cada bloque de secciones, en su función (0.127.0): eran 415 líneas seguidas
+    autocompensantes = _inp_nudos(red, p, eps, lineas, avisos)
+    bombas, con_curva = _inp_enlaces(red, p, eps, lineas, avisos)
+    _inp_demandas(red, p, eps, lineas, avisos)
+    _inp_curvas(red, p, eps, lineas, avisos, bombas, con_curva)
+    exp_emisor = _inp_emisores(red, p, eps, lineas, avisos)
+    _inp_opciones(red, p, eps, lineas, avisos, autocompensantes, exp_emisor)
+    _inp_geometria(red, p, eps, lineas, avisos)
+    A("[END]")
+
+    with open(ruta, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lineas))
+
+    return avisos
+
+
+def _inp_nudos(red, p, eps, lineas, avisos):
+    """Uniones, reservorios y tanques. Devuelve los emisores autocompensantes."""
+    A = lineas.append
     # --- JUNCTIONS ---------------------------------------------------------
     A("[JUNCTIONS]")
     A(";ID              Elev        Demand      Pattern")
@@ -146,8 +188,26 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
                     autocompensantes.append(n.id)
         else:
             demanda_ls = n.demanda_m3s * 1000.0
-        A(f" {n.id:<15} {_fmt(n.cota, 4):<11} {_fmt(demanda_ls, DEC_CAUDAL):<14} ;{n.etiqueta}")
+        patron = ""
+        if eps is not None and n.id in eps.demandas:
+            por_turno = eps.demandas[n.id]
+            if len(por_turno) == 1:
+                demanda_ls, patron = por_turno[0]
+            else:
+                # varias: van en [DEMANDS], que reemplaza a esta
+                demanda_ls = 0.0
+        A(f" {n.id:<15} {_fmt(n.cota, 4):<11} {_fmt(demanda_ls, DEC_CAUDAL):<11} "
+          f"{patron:<10} ;{n.etiqueta}")
     A("")
+
+    curvas = sorted({n.emisor.nombre for n in red.emisores()
+                     if n.emisor is not None and n.emisor.tiene_curva})
+    if curvas and p.modo_emisor == ModoEmisor.EMISOR_PRESION:
+        avisos.append(
+            f"{', '.join(curvas)} lleva(n) la curva del fabricante, que el .INP no "
+            "puede guardar: en él van con q = k·H^x. El cálculo del plugin sí usa "
+            "la curva."
+        )
 
     if autocompensantes:
         avisos.append(
@@ -191,7 +251,12 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
             f"INP: {', '.join(sin_niveles[:5])}. Rellene nivel inicial, mínimo y "
             "máximo y el diámetro en su formulario."
         )
+    return autocompensantes
 
+
+def _inp_enlaces(red, p, eps, lineas, avisos):
+    """Tuberías, bombas y válvulas. Devuelve las bombas y las válvulas con curva."""
+    A = lineas.append
     # --- PIPES -------------------------------------------------------------
     A("[PIPES]")
     if p.incluir_perdidas_locales and p.factor_perdidas_locales:
@@ -204,6 +269,10 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
             "longitud equivalente por accesorios (salvo en los tramos con K "
             "propia). Se desactiva en Parámetros del proyecto."
         )
+        lat = getattr(p, "factor_locales_lateral", -1.0)
+        if lat is not None and lat >= 0:
+            A(f";En los laterales: {lat * 100:.0f}% (otro porcentaje para las inserciones "
+              "de los emisores).")
     A(";ID              Node1           Node2           Length      Diam        Rough       MLoss   Status")
     for t in red.tuberias():
         if t.tuberia is None:
@@ -306,10 +375,22 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
             "INP con su porcentaje de apertura, pero sin curva solo cierran del "
             "todo al 0 %."
         )
+    return bombas, con_curva
 
-    for sec in ("[TAGS]", "[DEMANDS]"):
-        A(sec)
-        A("")
+
+def _inp_demandas(red, p, eps, lineas, avisos):
+    """Etiquetas, demandas por turno, estado y patrones."""
+    A = lineas.append
+    A("[TAGS]")
+    A("")
+    A("[DEMANDS]")
+    if eps is not None:
+        A(";Junction        Demand      Pattern")
+        for nid, por_turno in eps.demandas.items():
+            if len(por_turno) > 1 and nid in red.nodos:
+                for q, patron in por_turno:
+                    A(f" {nid:<15} {_fmt(q, DEC_CAUDAL):<11} {patron}")
+    A("")
 
     # --- STATUS ------------------------------------------------------------
     #
@@ -324,8 +405,16 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
     A("")
 
     A("[PATTERNS]")
+    if eps is not None:
+        from .inp_eps import lineas_patrones
+
+        lineas.extend(lineas_patrones(eps))
     A("")
 
+
+def _inp_curvas(red, p, eps, lineas, avisos, bombas, con_curva):
+    """Curvas de bombas y válvulas, controles, reglas y energía."""
+    A = lineas.append
     # --- CURVES ------------------------------------------------------------
     A("[CURVES]")
     A(";ID              X-Value     Y-Value")
@@ -339,6 +428,17 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
         # escribir, y no en el catálogo, que conserva los números del fabricante.
         for q, h in t.bomba.estrictamente_decreciente().ordenada():
             A(f" C_{t.id:<13} {_fmt(q * 1000.0, 4):<11} {_fmt(h, 3)}")
+    # Curvas de rendimiento. En [ENERGY] EPANET pide para cada bomba el NOMBRE de
+    # una curva de rendimiento, no un número: «Pump BB1 Efficiency 70.0» lo
+    # rechazaba con «Error 206: undefined curve» y el archivo entero no corría.
+    # Se escribe la curva de la bomba si la trae, y si no una constante.
+    for t in bombas:
+        if not (t.eficiencia_bomba and t.eficiencia_bomba > 0) or t.bomba is None \
+                or t.bomba.vacia:
+            continue
+        A(f";EFFICIENCY: {t.bomba.nombre or t.id}")
+        for q, e in _curva_rendimiento(t):
+            A(f" E_{t.id:<13} {_fmt(q, 4):<11} {_fmt(e, 2)}")
     # las de las válvulas van en la misma sección, marcadas con su tipo: en la
     # GPV son (caudal L/s, pérdida m) y en la PCV (% de apertura, coeficiente K)
     for id_curva, t in con_curva:
@@ -347,9 +447,14 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
             A(f" {id_curva:<15} {_fmt(x, 4):<11} {_fmt(y, 4)}")
     A("")
 
-    for sec in ("[CONTROLS]", "[RULES]"):
-        A(sec)
-        A("")
+    A("[CONTROLS]")
+    if eps is not None and eps.controles:
+        from .inp_eps import lineas_controles
+
+        lineas.extend(lineas_controles(eps, red, _fmt))
+    A("")
+    A("[RULES]")
+    A("")
 
     # --- ENERGY ------------------------------------------------------------
     A("[ENERGY]")
@@ -357,10 +462,15 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
         A(f" Global Efficiency  {100.0 * p.eficiencia_bomba:.1f}")
         A(f" Global Price       {p.tarifa_energia:g}")
         for t in bombas:
-            if t.eficiencia_bomba and t.eficiencia_bomba > 0:
-                A(f" Pump  {t.id:<13} Efficiency  {100.0 * t.eficiencia_bomba:.1f}")
+            if t.eficiencia_bomba and t.eficiencia_bomba > 0 and t.bomba is not None \
+                    and not t.bomba.vacia:
+                A(f" Pump  {t.id:<13} Efficiency  E_{t.id}")
     A("")
 
+
+def _inp_emisores(red, p, eps, lineas, avisos):
+    """Coeficientes de emisor. Devuelve el exponente que va en las opciones."""
+    A = lineas.append
     # --- EMITTERS ----------------------------------------------------------
     A("[EMITTERS]")
     A(";Junction        Coefficient")
@@ -381,13 +491,19 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
             "para un cálculo exacto separe las subunidades por tipo de emisor."
         )
     exp_emisor = sum(exponentes) / len(exponentes) if exponentes else 0.5
+    return exp_emisor
 
+
+def _inp_opciones(red, p, eps, lineas, avisos, autocompensantes, exp_emisor):
+    """Opciones de cálculo, tiempos e informe."""
+    A = lineas.append
     # --- OPTIONS -----------------------------------------------------------
     A("[OPTIONS]")
     A(" Units              LPS")
     A(f" Headloss           {'H-W' if p.metodo_perdida == 'HW' else 'D-W'}")
     A(" Specific Gravity   1.0")
-    A(" Viscosity          1.0")
+    A(f" Viscosity          "
+      f"{viscosidad_relativa(getattr(p, 'temperatura_agua', 20.0)):.4f}")
     A(f" Trials             {int(p.iteraciones_epanet)}")
     A(f" Accuracy           {p.precision_epanet:g}")
     A(" CHECKFREQ          2")
@@ -411,9 +527,10 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
         if len(minimos) > 1:
             avisos.append(
                 "EPANET define la presión requerida globalmente y el proyecto tiene "
-                f"emisores con mínimos distintos ({sorted(minimos)} m). Se usó el "
-                f"mayor ({p_req:.1f} m), que es el criterio conservador; para un "
-                "cálculo exacto separe las subunidades por tipo de emisor."
+                f"emisores con mínimos distintos ({sorted(minimos)} m). En este "
+                f"archivo va la mayor ({p_req:.1f} m), que es el criterio "
+                "conservador. Al calcular desde el plugin no hace falta: cada emisor "
+                "se resuelve con su propia presión mínima."
             )
         if autocompensantes:
             # el aviso genérico sobra: en PDA el modelo sí reproduce la caída
@@ -430,12 +547,26 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
     A("")
 
     A("[TIMES]")
-    A(" Duration           0")
-    A(" Hydraulic Timestep 1:00")
-    A(" Pattern Timestep   1:00")
-    A(" Report Timestep    1:00")
-    A(" Start ClockTime    0:00:00")
-    A(" Statistic          None")
+    if eps is not None and eps.duracion_min > 0:
+        from .inp_eps import hhmm
+
+        inicio = int(round(eps.inicio_h * 60)) % (24 * 60)
+        A(f" Duration           {hhmm(eps.duracion_calculo_min)}")
+        A(f" Hydraulic Timestep {hhmm(eps.paso_hidraulico_min)}")
+        A(f" Pattern Timestep   {hhmm(eps.paso_patron_min)}")
+        A(" Pattern Start      0:00")
+        A(f" Report Timestep    {hhmm(eps.paso_hidraulico_min)}")
+        A(" Report Start       0:00")
+        A(f" Start ClockTime    {inicio // 60}:{inicio % 60:02d}:00")
+        A(" Statistic          None")
+        avisos.extend(eps.avisos)
+    else:
+        A(" Duration           0")
+        A(" Hydraulic Timestep 1:00")
+        A(" Pattern Timestep   1:00")
+        A(" Report Timestep    1:00")
+        A(" Start ClockTime    0:00:00")
+        A(" Statistic          None")
     A("")
 
     A("[REPORT]")
@@ -446,6 +577,10 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
     A(" Links              All")
     A("")
 
+
+def _inp_geometria(red, p, eps, lineas, avisos):
+    """Coordenadas y vértices."""
+    A = lineas.append
     # --- COORDINATES -------------------------------------------------------
     A("[COORDINATES]")
     A(";Node            X-Coord         Y-Coord")
@@ -454,12 +589,6 @@ def escribir_inp(red: Red, ruta: str, titulo: Optional[str] = None) -> List[str]
     A("")
     A("[VERTICES]")
     A("")
-    A("[END]")
-
-    with open(ruta, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lineas))
-
-    return avisos
 
 
 # ---------------------------------------------------------------------------
@@ -536,7 +665,7 @@ def aplicar_resultados(red: Red, resultados: Dict[str, Dict[str, Dict[str, float
         t.velocidad = v.get("velocidad")
         t.grad_hidraulico = v.get("grad_hidraulico")
         if t.grad_hidraulico is not None:
-            t.hf = t.grad_hidraulico * t.longitud / 1000.0
+            t.hf = t.grad_hidraulico * t.longitud_hidraulica / 1000.0
 
 
 def errores_rpt(ruta: str) -> List[str]:

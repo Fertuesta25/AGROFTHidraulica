@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 from qgis.core import (
@@ -35,21 +37,136 @@ TOL_SNAP = 0.05  # m
 # ---------------------------------------------------------------------------
 
 
-def _tuberia_de_feature(f: QgsFeature) -> Optional[Tuberia]:
+def _tuberia_de_feature(f: QgsFeature, catalogo=None) -> Optional[Tuberia]:
+    """La tubería del tramo, completada con su ficha del catálogo.
+
+    La capa guarda material, clase, nominal, diámetro interior, C y rugosidad,
+    pero no la presión nominal ni el diámetro exterior. Hasta la 0.29 se
+    rellenaban con 0 y con el interior, así que la verificación de presión
+    nominal decía «ninguna tubería tiene clase conocida» y el golpe de ariete
+    no encontraba espesor de pared, aunque el tramo dijera «PE 80 PN 8». Ahora
+    se busca en el catálogo por material, clase y nominal; lo que el usuario
+    haya editado en la capa (diámetro interior, C, rugosidad) manda.
+
+    El costo es la excepción: manda el del catálogo, que es la lista de
+    precios del proyecto. Si no, al subir un precio en «Costos de tubería» los
+    tramos ya dibujados seguirían con el viejo, que la capa guardó al dibujar.
+    El de la capa solo se usa cuando el catálogo no tiene precio.
+    """
     di = f["di_mm"]
     if di in (None, 0) or (isinstance(di, float) and di <= 0):
         return None
+    material = f["material"] or "PVC"
+    clase = f["clase"] or ""
+    nominal = f["nominal"] or ""
+    ficha = _buscar_en_catalogo(catalogo, material, clase, nominal, float(di))
+    if ficha is not None:
+        return replace(
+            ficha,
+            di_mm=float(di),
+            c_hw=float(f["c_hw"] or ficha.c_hw or 150.0),
+            rug_mm=float(f["rug_mm"] or ficha.rug_mm or 0.0015),
+            costo=float(ficha.costo or f["costo_m"] or 0.0),
+        )
     return Tuberia(
-        material=f["material"] or "PVC",
-        clase=f["clase"] or "",
-        nominal=f["nominal"] or "",
+        material=material,
+        clase=clase,
+        nominal=nominal,
         de_mm=float(di),
         di_mm=float(di),
-        pn_bar=0.0,
+        pn_bar=pn_de_la_clase(clase),
         c_hw=float(f["c_hw"] or 150.0),
         rug_mm=float(f["rug_mm"] or 0.0015),
         costo=float(f["costo_m"] or 0.0),
     )
+
+
+def pn_de_la_clase(clase: str) -> float:
+    """«PN 8», «PN 08.0», «C-10», «Clase 7.5» -> bar; 0 si no se entiende."""
+    m = re.search(r"(\d+(?:[.,]\d+)?)", str(clase or ""))
+    if not m:
+        return 0.0
+    try:
+        return float(m.group(1).replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
+def _normal(texto) -> str:
+    """«PN 08.0» y «PN 8», «050 mm» y «50 mm» son lo mismo: números sin ceros."""
+    def numero(m):
+        return f"{float(m.group(0).replace(',', '.')):g}"
+
+    return re.sub(r"\d+(?:[.,]\d+)?", numero, str(texto or "")).replace(" ", "").upper()
+
+
+def _clave(material, clase, nominal):
+    return (_normal(material), _normal(clase), _normal(nominal))
+
+
+#: id del catálogo -> (el catálogo, su lista de tuberías, cuántas, índice).
+#: Se guarda el objeto para que un id reutilizado por otro catálogo (el que
+#: queda tras editar los costos) no devuelva el índice del anterior.
+_INDICES: Dict[int, tuple] = {}
+
+
+def _indice(catalogo) -> Dict:
+    clave = id(catalogo)
+    guardado = _INDICES.get(clave)
+    lista = catalogo.tuberias
+    if (guardado is None or guardado[0] is not catalogo or guardado[1] is not lista
+            or guardado[2] != len(lista)):
+        indice = {}
+        for t in lista:
+            indice.setdefault(_clave(t.material, t.clase, t.nominal), []).append(t)
+        if len(_INDICES) > 4:
+            _INDICES.clear()
+        _INDICES[clave] = guardado = (catalogo, lista, len(lista), indice)
+    return guardado[3]
+
+
+def _buscar_en_catalogo(catalogo, material, clase, nominal, di) -> Optional[Tuberia]:
+
+    for cat in ([catalogo] if catalogo is not None else []) + [_por_defecto()]:
+        candidatas = _indice(cat).get(_clave(material, clase, nominal))
+        if candidatas:
+            return min(candidatas, key=lambda t: abs(t.di_mm - di))
+    return None
+
+
+_DEFECTO = []
+
+
+def _por_defecto():
+    if not _DEFECTO:
+        from ..core.catalogo import catalogo_por_defecto
+
+        _DEFECTO.append(catalogo_por_defecto())
+    return _DEFECTO[0]
+
+
+def _n_emisores(f, emisor, catalogo_emisores) -> int:
+    """Cuántos emisores reales hay en el nodo.
+
+    Del campo `n_emis` (0.29); en un proyecto anterior, de la razón entre el
+    caudal del nodo y el de su modelo de catálogo si es un entero (así se
+    agrupaba), y si no, uno: un caudal cambiado por subunidad no es un grupo.
+    """
+    n = _campo(f, "n_emis")
+    try:
+        if n is not None and int(n) >= 1:
+            return int(n)
+    except (TypeError, ValueError):
+        pass
+    if emisor is None:
+        return 1
+    base = catalogo_emisores.buscar(str(f["emisor"] or "").strip()) if catalogo_emisores else None
+    if base is None or base.q_nom_lh <= 0:
+        return 1
+    razon = emisor.q_nom_lh / base.q_nom_lh
+    if razon >= 1.5 and abs(razon - round(razon)) < 1e-6:
+        return int(round(razon))
+    return 1
 
 
 def _campo(f: QgsFeature, nombre: str):
@@ -107,6 +224,7 @@ def construir_red(
     catalogo_emisores: CatalogoEmisores,
     parametros: Optional[ParametrosProyecto] = None,
     solo_seleccionados: bool = False,
+    catalogo_tuberias=None,
 ) -> Tuple[Red, List[str]]:
     """Construye la red a partir de las capas. Devuelve (red, avisos)."""
     red = Red(parametros=parametros or ParametrosProyecto())
@@ -140,9 +258,12 @@ def construir_red(
             nombre = str(f["emisor"] or "").strip()
             emisor = catalogo_emisores.buscar(nombre)
             if emisor is not None:
+                # un aspersor sobre estaca: el cálculo lo ve desde el lateral,
+                # con la altura y el microtubo ya sumados a sus presiones
+                emisor = emisor.en_lateral()
                 # El caudal del atributo manda sobre el del catálogo: es lo que
                 # permite agrupar N emisores en un nodo (q = N·q_nom) y cambiar
-                # el caudal de un sector sin salirse de la familia de emisor.
+                # el caudal de una subunidad sin salirse de la familia de emisor.
                 # Sin esto, un modelo con «agrupar cada N» quedaba con el caudal
                 # de un solo emisor y la red entera se calculaba con N veces
                 # menos agua de la que en realidad consume.
@@ -152,8 +273,14 @@ def construir_red(
                 except (TypeError, ValueError):
                     q_atributo = 0.0
                 if q_atributo > 0 and abs(q_atributo - emisor.q_nom_lh) > 1e-6:
+                    base_q = emisor.q_nom_lh
                     emisor = emisor.escalado(q_atributo)
-                    escalados += 1
+                    # agrupar N emisores (un lateral equivalente) da N·q: es el
+                    # mismo emisor y no merece aviso. Se avisa cuando lo que
+                    # cambia es el caudal de CADA emisor.
+                    n = _n_emisores(f, emisor, catalogo_emisores)
+                    if abs(q_atributo / max(1, n) - base_q) > 0.01 * base_q:
+                        escalados += 1
             if emisor is None:
                 q = f["q_nom_lh"]
                 if q:
@@ -191,6 +318,7 @@ def construir_red(
                 ),
                 tanque=_tanque_de_feature(f) if tipo == TipoNodo.TANQUE else None,
                 etiqueta=str(f["etiqueta"] or ""),
+                n_emisores=_n_emisores(f, emisor, catalogo_emisores) if tipo == TipoNodo.EMISOR else 1,
             )
         )
 
@@ -240,7 +368,7 @@ def construir_red(
                 nodo_ini=str(f["nodo_ini"] or ""),
                 nodo_fin=str(f["nodo_fin"] or ""),
                 longitud=float(longitud),
-                tuberia=_tuberia_de_feature(f),
+                tuberia=_tuberia_de_feature(f, catalogo_tuberias),
                 k_local=float(f["k_local"] or 0.0),
                 abierto=bool(f["abierto"] if f["abierto"] is not None else 1),
                 etiqueta=str(f["etiqueta"] or ""),
@@ -251,14 +379,17 @@ def construir_red(
                 consigna=float(_campo(f, "consigna") or 0.0),
                 diametro_valvula=float(_campo(f, "diam_val") or 0.0),
                 curva_valvula=_puntos_de_texto(_campo(f, "curva_val")),
+                factor_salidas=float(_campo(f, "f_salidas") or 1.0),
+                subunidad=str(_campo(f, "subunidad") or ""),
             )
         )
 
     if escalados:
         avisos.append(
-            f"{escalados} emisor(es) usan un caudal distinto al de su modelo de "
-            "catálogo (agrupación de emisores o cambio de caudal por sector): se "
-            "escaló su curva q = k·H^x para respetar ese caudal."
+            f"{escalados} emisor(es) dan por emisor un caudal distinto al de su modelo "
+            "de catálogo (un cambio de caudal por subunidad): se escaló su curva "
+            "q = k·H^x para respetar ese caudal. Los nodos que agrupan varios "
+            "emisores iguales no cuentan aquí."
         )
 
     return red, avisos
@@ -319,8 +450,11 @@ class BuscadorNodos:
             return nid
         return None
 
-    def crear(self, p: QgsPointXY, **atributos) -> Optional[str]:
-        nid = self.nuevo_id()
+    def crear(self, p: QgsPointXY, nid: Optional[str] = None, **atributos) -> Optional[str]:
+        if nid:
+            self._ids.add(str(nid))
+        else:
+            nid = self.nuevo_id()
         nuevo = QgsFeature(self.capa.fields())
         nuevo.setGeometry(QgsGeometry.fromPointXY(p))
         nuevo["id"] = nid
@@ -410,6 +544,42 @@ def reconstruir_topologia(
     i_fin = capa_tramos.fields().indexOf("nodo_fin")
     i_len = capa_tramos.fields().indexOf("longitud")
 
+    # dónde está cada nodo y su cota: una referencia que ya es buena (el nodo
+    # existe y está en el extremo) se respeta. Antes se volvía a enganchar todo
+    # al nodo más cercano, y con dos nodos en el mismo punto (la unión de un
+    # portalateral y el final del lateral vecino, o las salidas de dos válvulas
+    # del mismo hidrante) un tramo podía pasar al nodo que no era (0.103)
+    donde: Dict[str, Tuple[QgsPointXY, float]] = {}
+    i_cota = capa_nodos.fields().indexOf("cota")
+    for n in capa_nodos.getFeatures():
+        if n.geometry().isEmpty():
+            continue
+        cota = n.attribute(i_cota) if i_cota >= 0 else None
+        donde[str(n["id"] or "")] = (n.geometry().asPoint(),
+                                     float(cota) if cota not in (None, "") else 0.0)
+    stats["nodos_recreados"] = 0
+
+    def extremo(actual, p: QgsPointXY):
+        actual = str(actual or "").strip()
+        if actual and actual.upper() != "NULL":
+            if actual in donde:
+                q = donde[actual][0]
+                if math.dist((p.x(), p.y()), (q.x(), q.y())) <= tolerancia:
+                    return actual
+            elif crear_nodos_faltantes:
+                # el tramo dice a qué nodo va y ese nodo se borró: se vuelve a
+                # poner con su nombre, y con la cota del que esté en el punto
+                cercano = buscador.buscar(p)
+                cota = donde[cercano][1] if cercano in donde else 0.0
+                nid = buscador.crear(p, nid=actual, cota=cota)
+                if nid:
+                    donde[nid] = (p, cota)
+                    stats["nodos_recreados"] += 1
+                    return nid
+        if crear_nodos_faltantes:
+            return buscador.buscar_o_crear(p)
+        return buscador.buscar(p)
+
     for f in capa_tramos.getFeatures():
         stats["tramos"] += 1
         geom = f.geometry()
@@ -418,12 +588,8 @@ def reconstruir_topologia(
         linea = geom.asPolyline() if not geom.isMultipart() else geom.asMultiPolyline()[0]
         if len(linea) < 2:
             continue
-        if crear_nodos_faltantes:
-            n_ini = buscador.buscar_o_crear(QgsPointXY(linea[0]))
-            n_fin = buscador.buscar_o_crear(QgsPointXY(linea[-1]))
-        else:
-            n_ini = buscador.buscar(QgsPointXY(linea[0]))
-            n_fin = buscador.buscar(QgsPointXY(linea[-1]))
+        n_ini = extremo(f["nodo_ini"] if i_ini >= 0 else None, QgsPointXY(linea[0]))
+        n_fin = extremo(f["nodo_fin"] if i_fin >= 0 else None, QgsPointXY(linea[-1]))
         if not n_ini or not n_fin:
             stats["sin_resolver"] += 1
             continue

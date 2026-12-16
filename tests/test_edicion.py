@@ -164,10 +164,18 @@ class TestAgrupacionDeEmisores(unittest.TestCase):
         red = red_de(nodos, tramos)
         self.assertAlmostEqual(red.nodos["E1"].emisor.q_nom_lh, GOTERO.q_nom_lh)
 
-    def test_avisa_de_que_escaló(self):
+    def test_agrupar_no_es_cambiar_el_caudal(self):
+        """Caso real: 688 laterales equivalentes de 200 goteros de 1.6 L/h (320 L/h
+        cada nodo) daban el aviso en cada cálculo, sin haber cambiado nada."""
         nodos, tramos = lateral(n=2, q=GOTERO.q_nom_lh * 3)
         _red, avisos = constructor.construir_red(nodos, tramos, CATALOGO)
-        self.assertTrue(any("escaló" in a for a in avisos))
+        self.assertFalse(any("escaló" in a for a in avisos))
+
+    def test_avisa_si_cambia_el_caudal_de_cada_emisor(self):
+        nodos, tramos = lateral(n=2, q=GOTERO.q_nom_lh * 1.25)   # un 25 % más por emisor
+        red, avisos = constructor.construir_red(nodos, tramos, CATALOGO)
+        self.assertTrue(any("2 emisor(es)" in a and "escaló" in a for a in avisos))
+        self.assertAlmostEqual(red.nodos["E1"].emisor.q_nom_lh, GOTERO.q_nom_lh * 1.25)
 
 
 class TestTopologia(unittest.TestCase):
@@ -247,6 +255,42 @@ class TestCambiarEmisores(unittest.TestCase):
         fuente = nodos.getFeatures()[0]
         self.assertEqual(fuente["tipo"], "reservorio")
         self.assertIsNone(fuente["emisor"])
+
+    def test_n_emis_manda_sobre_la_razon_de_caudales(self):
+        """Un nodo de 1 emisor al que se le cambió el caudal (4 L/h con un
+        modelo de 1.6) no es un grupo: el modelo nuevo va tal cual."""
+        nodos, _t = lateral(n=2, q=4.0)
+        for f in nodos.getFeatures():
+            if f["tipo"] == "emisor":
+                f["n_emis"] = 1
+        ed.cambiar_emisores(nodos, ed.emisores_en(nodos, None), CATALOGO, emisor=MICRO)
+        self.assertAlmostEqual(nodos.getFeatures()[1]["q_nom_lh"], MICRO.q_nom_lh)
+        # y uno de 200 goteros (lateral equivalente) sigue valiendo por 200
+        nodos, _t = lateral(n=1, q=GOTERO.q_nom_lh * 200)
+        nodos.getFeatures()[1]["n_emis"] = 200
+        ed.cambiar_emisores(nodos, ed.emisores_en(nodos, None), CATALOGO, emisor=MICRO)
+        self.assertAlmostEqual(nodos.getFeatures()[1]["q_nom_lh"], MICRO.q_nom_lh * 200)
+
+    def test_varias_subunidades_y_tipos(self):
+        nodos, _t = lateral(n=6, sep=5.0)                  # emisores en x = 5..30
+        a = poligono([(0, -5), (12, -5), (12, 5), (0, 5)])       # x = 5, 10
+        b = poligono([(22, -5), (32, -5), (32, 5), (22, 5)])     # x = 25, 30
+        fids = ed.emisores_en_varias(nodos, [a, b, a])
+        self.assertEqual(len(fids), 4)                     # sin repetir
+        self.assertEqual(ed.tipos_de(nodos, fids, CATALOGO), {"gotero": 4})
+        ed.cambiar_emisores(nodos, fids[:2], CATALOGO, emisor=MICRO)
+        self.assertEqual(ed.tipos_de(nodos, fids, CATALOGO), {"gotero": 2, "microaspersor": 2})
+
+    def test_indice_de_emisores_da_lo_mismo(self):
+        """El índice armado una vez da lo mismo que buscar cada vez."""
+        nodos, _t = lateral(n=6, sep=5.0)
+        indice = ed.IndiceEmisores(nodos)
+        self.assertEqual(sorted(indice.todos), sorted(ed.emisores_en(nodos, None)))
+        for caja in ([(0, -5), (12, -5), (12, 5), (0, 5)], [(14, -1), (31, -1), (31, 1), (14, 1)]):
+            g = poligono(caja)
+            self.assertEqual(sorted(indice.dentro(g)), sorted(ed.emisores_en(nodos, g)))
+        a = poligono([(0, -5), (12, -5), (12, 5), (0, 5)])
+        self.assertEqual(len(ed.emisores_en_varias(nodos, [a, a], indice)), 2)
 
     def test_sin_modelo_ni_caudal_no_hace_nada(self):
         nodos, _t = lateral(n=2)
@@ -390,8 +434,11 @@ class TestDiametroDesdeElCatalogo(unittest.TestCase):
         listas = form_mod.listas_de_tuberia(self.cat)
         clases = [valor for _et, valor in listas["clase"]]
         self.assertEqual(clases[:4], ["C-5", "C-7.5", "C-10", "C-15"])
-        self.assertEqual(clases[4], "PN 2.5")
-        self.assertEqual(clases[-1], "PN 25")
+        pn = [c for c in clases if c.startswith("PN")]
+        self.assertEqual(pn[0], "PN 2.5")
+        self.assertEqual(pn[-1], "PN 25")
+        # las paredes de las cintas (0.96) van entre las de presión, por la suya
+        self.assertLess(clases.index("4 mil"), clases.index("PN 2.5"))
 
 
 class TestTablasDeCatalogo(unittest.TestCase):
@@ -416,7 +463,7 @@ class TestTablasDeCatalogo(unittest.TestCase):
         self.assertEqual(
             sorted(por_nombre), ["cat_clases", "cat_materiales", "cat_tuberias"]
         )
-        self.assertEqual(por_nombre["cat_materiales"].featureCount(), 4)
+        self.assertEqual(por_nombre["cat_materiales"].featureCount(), len(self.cat.materiales()))
         self.assertEqual(
             por_nombre["cat_tuberias"].featureCount(), len(self.cat.tuberias)
         )
@@ -460,7 +507,7 @@ class TestTablasDeCatalogo(unittest.TestCase):
         capas_mod.escribir_tablas_catalogo("/tmp/x.gpkg", self.cat)
         capas, _m = capas_mod.escribir_tablas_catalogo("/tmp/x.gpkg", self.cat)
         tabla = {c.name(): c for c in capas}["cat_materiales"]
-        self.assertEqual(tabla.featureCount(), 4)
+        self.assertEqual(tabla.featureCount(), len(self.cat.materiales()))
 
     def test_la_ruta_del_geopackage_sale_del_uri_de_la_capa(self):
         capa = Capa(CAMPOS_TRAMOS, "red_tramos")

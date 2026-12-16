@@ -14,6 +14,8 @@ el plugin independiente de la API concreta de cada wrapper.
 
 from __future__ import annotations
 
+from .registro import silenciado
+
 import importlib.util
 import os
 import shutil
@@ -28,7 +30,9 @@ from typing import List, Optional
 
 from . import hidraulica as hyd
 from . import inp as inp_mod
-from .red import Red
+from .red import ModoEmisor, Red
+from .i18n import tr
+from .i18n import tr
 
 
 @dataclass
@@ -110,6 +114,7 @@ def version_del_motor(clase: str) -> str:
                 rutas.extend(glob.glob(_os.path.join(base, patron)))
             return _leer_version_de_biblioteca(rutas)
     except Exception:  # noqa: BLE001
+        silenciado()
         pass
     return ""
 
@@ -144,33 +149,36 @@ def detectar_motor(ruta_cli: Optional[str] = None, refrescar: bool = False) -> M
     if ruta_cli is None and _cache_motor is not None and not refrescar:
         return _cache_motor
 
-    # Orden de preferencia: primero los que traen EPANET 2.3 y se importan en
-    # milisegundos; wntr queda al final porque arrastra pandas y scipy y solo
+    # Orden de preferencia: primero los que traen EPANET 2.3 y se usan en
+    # milisegundos (epyt, por su biblioteca: ver `_correr_epyt_rapido`); wntr
+    # queda al final porque arrastra pandas y scipy y solo
     # incluye el motor 2.2.
     info: Optional[MotorInfo] = None
     if _instalado("epanet"):
         info = MotorInfo(True, "owa", "owa-epanet instalado")
     elif _instalado("epyt"):
-        info = MotorInfo(True, "epyt", "epyt instalado")
+        info = MotorInfo(True, "epyt", "epyt instalado" + (
+            tr(" (se usa su biblioteca de EPANET directamente)")
+            if EPYT_DIRECTO and biblioteca_epyt() else ""))
     elif _instalado("wntr"):
-        info = MotorInfo(True, "wntr", "wntr instalado (motor EPANET 2.2)")
+        info = MotorInfo(True, "wntr", tr("wntr instalado (motor EPANET 2.2)"))
     elif ruta_cli and os.path.isfile(ruta_cli):
         info = MotorInfo(True, "cli", "ejecutable configurado", ruta_cli)
     else:
         for nombre in _CANDIDATOS_CLI:
             hallado = shutil.which(nombre)
             if hallado:
-                info = MotorInfo(True, "cli", f"ejecutable en PATH: {nombre}", hallado)
+                info = MotorInfo(True, "cli", tr("ejecutable en PATH: {nombre}").format(nombre=nombre), hallado)
                 break
 
     if info is None:
         info = MotorInfo(
             False,
             "interno",
-            "No se encontró EPANET. Se usará el solver interno, que resuelve "
+            tr("No se encontró EPANET. Se usará el solver interno, que resuelve "
             "redes ramificadas. Para instalar el motor: abra el «OSGeo4W Shell» "
             "del menú de QGIS y ejecute  python -m pip install --user epyt  "
-            "(trae EPANET 2.3.5 ya compilado). Luego reinicie QGIS.",
+            "(trae EPANET 2.3.5 ya compilado). Luego reinicie QGIS."),
         )
 
     if ruta_cli is None:
@@ -202,22 +210,10 @@ def instrucciones_instalacion() -> str:
     interprete = next((c for c in candidatos if c and os.path.isfile(c)), nombre)
     if os.name == "nt":
         return (
-            "Abra el «OSGeo4W Shell» desde el menú de inicio, dentro del grupo de "
-            "QGIS, y ejecute:\n"
-            "    python -m pip install --user epyt\n"
-            "Después reinicie QGIS.\n\n"
-            "Use epyt, no owa-epanet: owa-epanet no publica ruedas precompiladas y "
-            "pip intenta compilarlo, lo que exige Visual Studio. epyt es Python "
-            "puro y trae el binario de EPANET 2.3.5 dentro del paquete.\n\n"
-            "Alternativa desde esta misma consola:\n"
-            f'    import subprocess; subprocess.run([r"{interprete}", '
-            '"-m", "pip", "install", "--user", "epyt"])'
+            tr("Abra el «OSGeo4W Shell» desde el menú de inicio, dentro del grupo de QGIS, y ejecute:\n    python -m pip install --user epyt\nDespués reinicie QGIS.\n\nUse epyt, no owa-epanet: owa-epanet no publica ruedas precompiladas y pip intenta compilarlo, lo que exige Visual Studio. epyt es Python puro y trae el binario de EPANET 2.3.5 dentro del paquete.\n\nAlternativa desde esta misma consola:\n    import subprocess; subprocess.run([r\"{interprete}\", \"-m\", \"pip\", \"install\", \"--user\", \"epyt\"])").format(interprete=interprete)
         )
     return (
-        "Ejecute en una terminal:\n"
-        f"    {interprete} -m pip install --user epyt\n"
-        "Después reinicie QGIS. (owa-epanet es más ligero pero se compila desde "
-        "el código fuente; epyt trae el binario ya hecho.)"
+        tr("Ejecute en una terminal:\n    {interprete} -m pip install --user epyt\nDespués reinicie QGIS. (owa-epanet es más ligero pero se compila desde el código fuente; epyt trae el binario ya hecho.)").format(interprete=interprete)
     )
 
 
@@ -248,6 +244,10 @@ def _simular(
     ruta_cli: Optional[str] = None,
     conservar_archivos: bool = True,
 ) -> ResultadoEpanet:
+    if red.modelo_demanda_efectivo() == "PDA" and (
+        presiones_minimas_distintas(red) or emisores_con_curva(red)
+    ):
+        return _simular_pda_por_emisor(red, carpeta, ruta_cli, conservar_archivos)
     carpeta = carpeta or tempfile.mkdtemp(prefix="agroft_hid_")
     os.makedirs(carpeta, exist_ok=True)
     ruta_inp = os.path.join(carpeta, "red.inp")
@@ -263,13 +263,13 @@ def _simular(
         if motor.clase == "wntr":
             mensajes = _correr_wntr(red, ruta_inp, ruta_rpt)
         elif motor.clase == "epyt":
-            mensajes = _correr_epyt(red, ruta_inp, ruta_rpt)
+            mensajes = _correr_epyt_rapido(red, ruta_inp, ruta_rpt)
         elif motor.clase == "owa":
             mensajes = _correr_owa(red, ruta_inp, ruta_rpt)
         else:
             mensajes = _correr_cli(red, motor.ruta, ruta_inp, ruta_rpt)
     except Exception as exc:  # noqa: BLE001
-        fallo = [f"Fallo del motor {motor.clase}: {exc}"]
+        fallo = [tr("Fallo del motor {motor_clase}: {exc}").format(motor_clase=motor.clase, exc=exc)]
         return ResultadoEpanet(
             False, motor.clase, avisos + fallo + _pistas(red), ruta_inp, ruta_rpt
         )
@@ -279,6 +279,142 @@ def _simular(
     if hay_error:
         mensajes = mensajes + _pistas(red)
     return ResultadoEpanet(not hay_error, motor.clase, mensajes, ruta_inp, ruta_rpt)
+
+
+# ---------------------------------------------------------------------------
+# PDA con la presión de cada emisor
+# ---------------------------------------------------------------------------
+
+#: Cuándo se da por bueno el reparto: el mayor cambio de caudal de un emisor
+#: entre dos pasadas, en L/h. Un 0.25 % de un gotero de 2 L/h.
+TOLERANCIA_PDA_LH = 0.005
+MAX_ITERACIONES_PDA = 80
+
+
+def presiones_minimas_distintas(red: Red) -> List[float]:
+    """Las presiones mínimas de los emisores, si hay más de una; si no, []."""
+    minimos = sorted({
+        round(n.emisor.p_min_mca, 3) for n in red.emisores() if n.emisor is not None
+    })
+    return minimos if len(minimos) > 1 else []
+
+
+def emisores_con_curva(red: Red) -> List[str]:
+    """Nombres de los emisores que llevan la curva del fabricante.
+
+    EPANET solo conoce q = k·H^x; con una curva medida el reparto lo hace el
+    plugin, igual que cuando los emisores tienen mínimos distintos.
+    """
+    nombres = []
+    for n in red.emisores():
+        e = n.emisor
+        if e is not None and e.tiene_curva and e.nombre not in nombres:
+            nombres.append(e.nombre)
+    return nombres
+
+
+def _caudal_segun_presion(nodo, presion: Optional[float], p_req_global: float) -> float:
+    """Lo que entrega un consumo a esa presión, en m³/s, con su propia ley."""
+    if presion is None or presion <= 0:
+        return 0.0
+    if nodo.emisor is not None:
+        return nodo.emisor.caudal_lh(presion) / 3_600_000.0
+    pedido = nodo.demanda_m3s
+    requerida = nodo.presion_requerida or p_req_global
+    if requerida <= 0 or presion >= requerida:
+        return pedido
+    return pedido * (presion / requerida) ** 0.5
+
+
+def _simular_pda_por_emisor(red, carpeta, ruta_cli, conservar_archivos) -> "ResultadoEpanet":
+    """PDA con la presión mínima de cada emisor, no una sola para toda la red.
+
+    EPANET define la presión requerida del PDA una vez para toda la red. Con
+    emisores de mínimos distintos (goteros de 7 m y microaspersores de 15 m,
+    por ejemplo) hay que elegir una, y cualquiera equivoca a los demás. Aquí se
+    usa EPANET como lo que hace mejor, resolver la red con demandas dadas, y el
+    reparto de caudal lo hace el plugin con la ley de cada emisor:
+
+    1. se calcula en DDA con una demanda por consumo (al principio, la nominal);
+    2. con la presión que sale, cada emisor dice cuánto entregaría de verdad
+       (`Emisor.caudal_lh`, la misma ley del solver interno);
+    3. se corrige la demanda hacia ese caudal y se repite hasta que no cambie.
+
+    Es un punto fijo amortiguado, como el del solver interno, y vale también
+    para redes con mallas, que el solver interno no resuelve.
+    """
+    import copy
+
+    p_req = red.presion_requerida_pda()
+    copia = copy.deepcopy(red)
+    copia.parametros.modelo_demanda = "DDA"
+    copia.parametros.modo_emisor = ModoEmisor.DEMANDA_FIJA
+    consumos = [nid for nid, n in red.nodos.items() if n.es_consumo]
+    for nid in consumos:
+        copia.nodos[nid].emisor = None           # en la copia, cada consumo es una demanda
+    demanda = {nid: red.nodos[nid].caudal_nominal_m3s for nid in consumos}
+
+    relajacion = 0.7
+    error_prev = float("inf")
+    resultado = None
+    iteraciones = 0
+    error_lh = float("inf")
+    for vuelta in range(1, MAX_ITERACIONES_PDA + 1):
+        iteraciones = vuelta
+        for nid in consumos:
+            copia.nodos[nid].demanda_m3s = demanda[nid]
+        resultado = _simular(copia, carpeta, ruta_cli, conservar_archivos)
+        if not resultado.ok:
+            return resultado
+        objetivo = {
+            nid: _caudal_segun_presion(red.nodos[nid], copia.nodos[nid].presion, p_req)
+            for nid in consumos
+        }
+        error = max((abs(objetivo[k] - demanda[k]) for k in consumos), default=0.0)
+        error_lh = error * 3_600_000.0
+        if error_lh < TOLERANCIA_PDA_LH:
+            demanda = objetivo
+            break
+        if error > error_prev:
+            relajacion = max(0.1, relajacion * 0.5)
+        elif relajacion < 0.9:
+            relajacion = min(0.9, relajacion * 1.1)
+        error_prev = error
+        demanda = {
+            k: max(0.0, demanda[k] + relajacion * (objetivo[k] - demanda[k])) for k in consumos
+        }
+    convergio = error_lh < TOLERANCIA_PDA_LH
+
+    # los resultados de la copia pasan a la red de verdad
+    for nid, n in red.nodos.items():
+        c = copia.nodos[nid]
+        n.presion, n.carga = c.presion, c.carga
+        n.caudal_emitido_m3s = demanda[nid] if nid in demanda else c.caudal_emitido_m3s
+    for tid, t in red.tramos.items():
+        c = copia.tramos[tid]
+        t.caudal_m3s, t.velocidad, t.hf = c.caudal_m3s, c.velocidad, c.hf
+        t.hf_continua, t.hf_local_m = c.hf_continua, c.hf_local_m
+        t.grad_hidraulico = c.grad_hidraulico
+
+    minimos = presiones_minimas_distintas(red)
+    con_curva = emisores_con_curva(red)
+    mensajes = [m for m in resultado.mensajes if "autocompensantes" not in m]
+    texto_min = ", ".join(f"{m:g}" for m in minimos)
+    if convergio:
+        if minimos:
+            mensajes.append(
+                tr("PDA con la presión mínima de cada emisor ({texto_min} m): EPANET resolvió la red {iteraciones} veces hasta que el caudal de cada emisor dejó de cambiar. Con una sola presión para toda la red habría que haber usado {max_minimos:g} m para todos.").format(texto_min=texto_min, iteraciones=iteraciones, max_minimos=max(minimos))
+            )
+        if con_curva:
+            mensajes.append(
+                tr("Caudal de {join_con_curva} según la curva del fabricante: EPANET resolvió la red {iteraciones} veces y el plugin repartió el caudal con la curva, que EPANET no sabe leer.").format(join_con_curva=', '.join(con_curva), iteraciones=iteraciones)
+            )
+    else:
+        mensajes.append(
+            tr("WARNING: el reparto PDA por emisor no terminó de asentarse en {max_iteraciones_pd} pasadas (último cambio {error_lh:.3f} L/h). Los resultados son aproximados; revise los emisores sin presión suficiente.").format(max_iteraciones_pd=MAX_ITERACIONES_PDA, error_lh=error_lh)
+        )
+    return ResultadoEpanet(True, resultado.motor, mensajes, resultado.ruta_inp,
+                           resultado.ruta_rpt)
 
 
 def _pistas(red: Red) -> List[str]:
@@ -294,6 +430,7 @@ def _pistas(red: Red) -> List[str]:
     try:
         problemas = [p for p in rev.revisar(red) if p.bloquea]
     except Exception:  # noqa: BLE001  la pista nunca puede tumbar el cálculo
+        silenciado()
         return []
     if not problemas:
         return []
@@ -496,10 +633,160 @@ def _correr_epyt(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
             try:
                 d.unload()
             except Exception:  # noqa: BLE001
+                silenciado()
                 pass
 
     _recalcular_hf(red)
     return mensajes
+
+
+# ---------------------------------------------------------------------------
+# epyt sin importar epyt: su biblioteca de EPANET, directamente
+# ---------------------------------------------------------------------------
+
+#: Usar la biblioteca que trae epyt con ctypes, sin importar epyt. Importar
+#: epyt arrastra numpy, matplotlib y pandas: medido en Windows con QGIS 4.2,
+#: 11 s la primera vez de cada sesión, que parecían un cuelgue del cálculo. La
+#: biblioteca es la misma, así que los resultados también.
+EPYT_DIRECTO = True
+
+# constantes de la API de EPANET 2.2 / 2.3 (epanet2_enums.h)
+_EN_NODECOUNT, _EN_LINKCOUNT = 0, 2
+_EN_DEMAND, _EN_HEAD, _EN_PRESSURE = 9, 10, 11
+_EN_FLOW, _EN_VELOCITY = 8, 9
+_EN_MAXID = 31
+
+_biblioteca_cargada = None
+
+
+def biblioteca_epyt() -> str:
+    """La ruta de la biblioteca de EPANET que trae epyt, sin importarlo; o ""."""
+    import glob
+    import sys
+
+    try:
+        spec = importlib.util.find_spec("epyt")
+    except (ImportError, ValueError, AttributeError):
+        return ""
+    if not (spec and spec.submodule_search_locations):
+        return ""
+    base = os.path.join(list(spec.submodule_search_locations)[0], "libraries")
+    if sys.platform.startswith("win"):
+        patron = "win/epanet2.dll"
+    elif sys.platform == "darwin":
+        patron = "mac/libepanet2.dylib"
+    else:
+        patron = "glnx/libepanet2.so"
+    rutas = glob.glob(os.path.join(base, patron))
+    return rutas[0] if rutas else ""
+
+
+def _cargar_biblioteca(ruta: str):
+    global _biblioteca_cargada
+    if _biblioteca_cargada is not None and _biblioteca_cargada[0] == ruta:
+        return _biblioteca_cargada[1]
+    import ctypes
+
+    lib = ctypes.CDLL(ruta)
+    # la API por proyecto de EPANET 2.2: el valor sale en un double
+    for nombre in ("EN_createproject", "EN_deleteproject", "EN_open", "EN_solveH",
+                   "EN_close", "EN_getcount", "EN_getnodeid", "EN_getlinkid",
+                   "EN_getnodevalue", "EN_getlinkvalue"):
+        getattr(lib, nombre).restype = ctypes.c_int
+    _biblioteca_cargada = (ruta, lib)
+    return lib
+
+
+def _correr_epyt_rapido(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
+    """Con la biblioteca de epyt por ctypes; si algo falla, con epyt de siempre."""
+    ruta = biblioteca_epyt() if EPYT_DIRECTO else ""
+    if ruta:
+        try:
+            return _correr_dll(red, ruta, ruta_inp, ruta_rpt)
+        except (OSError, AttributeError) as exc:
+            mensajes = _correr_epyt(red, ruta_inp, ruta_rpt)
+            return mensajes + [tr("WARNING: la biblioteca de EPANET no se pudo usar directamente ({exc}); se usó epyt.").format(exc=exc)]
+    return _correr_epyt(red, ruta_inp, ruta_rpt)
+
+
+def _correr_dll(red: Red, ruta_dll: str, ruta_inp: str, ruta_rpt: str) -> List[str]:
+    """Corre el INP con la biblioteca de EPANET y vuelca los resultados."""
+    import ctypes
+
+    lib = _cargar_biblioteca(ruta_dll)
+    ph = ctypes.c_void_p()
+    codigo = lib.EN_createproject(ctypes.byref(ph))
+    if codigo:
+        raise OSError(f"EN_createproject devolvió {codigo}")
+    mensajes: List[str] = []
+    abierto = False
+    try:
+        codigo = lib.EN_open(ph, ruta_inp.encode("mbcs" if os.name == "nt" else "utf-8"),
+                             ruta_rpt.encode("mbcs" if os.name == "nt" else "utf-8"), b"")
+        if codigo > 100:
+            lib.EN_close(ph)
+            return _mensajes_rpt(ruta_rpt) or [tr("Error {codigo}: EPANET no pudo abrir la red.").format(codigo=codigo)]
+        abierto = True
+        codigo = lib.EN_solveH(ph)
+        if codigo > 100:
+            mensajes.append(tr("Error {codigo}: EPANET no pudo resolver la red (revise que esté conectada y que haya una fuente).").format(codigo=codigo))
+            return mensajes
+        cuenta = ctypes.c_int()
+        valor = ctypes.c_double()
+        texto = ctypes.create_string_buffer(_EN_MAXID + 2)
+
+        lib.EN_getcount(ph, _EN_NODECOUNT, ctypes.byref(cuenta))
+        for i in range(1, cuenta.value + 1):
+            lib.EN_getnodeid(ph, i, texto)
+            n = red.nodos.get(texto.value.decode("utf-8", "replace"))
+            if n is None:
+                continue
+            lib.EN_getnodevalue(ph, i, _EN_PRESSURE, ctypes.byref(valor))
+            n.presion = valor.value
+            lib.EN_getnodevalue(ph, i, _EN_HEAD, ctypes.byref(valor))
+            n.carga = valor.value
+            lib.EN_getnodevalue(ph, i, _EN_DEMAND, ctypes.byref(valor))
+            n.caudal_emitido_m3s = valor.value / 1000.0
+
+        lib.EN_getcount(ph, _EN_LINKCOUNT, ctypes.byref(cuenta))
+        for i in range(1, cuenta.value + 1):
+            lib.EN_getlinkid(ph, i, texto)
+            t = red.tramos.get(texto.value.decode("utf-8", "replace"))
+            if t is None:
+                continue
+            lib.EN_getlinkvalue(ph, i, _EN_FLOW, ctypes.byref(valor))
+            t.caudal_m3s = valor.value / 1000.0
+            lib.EN_getlinkvalue(ph, i, _EN_VELOCITY, ctypes.byref(valor))
+            t.velocidad = valor.value
+    finally:
+        if abierto:
+            lib.EN_close(ph)
+        lib.EN_deleteproject(ph)
+
+    _recalcular_hf(red)
+    return mensajes + [m for m in _mensajes_rpt(ruta_rpt) if m not in mensajes]
+
+
+def _mensajes_rpt(ruta_rpt: str) -> List[str]:
+    """Errores y avisos del RPT, con la línea del INP que EPANET cita debajo.
+
+    «Error 219: illegal valve connection to tank node R2 in [VALVES] section:»
+    solo dice dónde; la línea siguiente dice quién («V1  N1  R2 ...»).
+    """
+    try:
+        with open(ruta_rpt, "r", encoding="utf-8", errors="replace") as fh:
+            lineas = [ln.strip() for ln in fh]
+    except OSError:
+        return []
+    salida: List[str] = []
+    for i, ln in enumerate(lineas):
+        if not ln.lower().startswith(("error", "warning")):
+            continue
+        if ln.endswith(":") and i + 1 < len(lineas) and lineas[i + 1]:
+            ln = f"{ln} {' '.join(lineas[i + 1].split())}"
+        if ln not in salida:
+            salida.append(ln)
+    return salida
 
 
 def _correr_owa(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
@@ -529,6 +816,7 @@ def _correr_owa(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
             tk.close(ph)
             tk.deleteproject(ph)
         except Exception:  # noqa: BLE001
+            silenciado()
             pass
 
     _recalcular_hf(red)
@@ -545,7 +833,7 @@ def _correr_cli(red: Red, exe: str, ruta_inp: str, ruta_rpt: str) -> List[str]:
     )
     mensajes = inp_mod.errores_rpt(ruta_rpt)
     if proc.returncode != 0 and not mensajes:
-        mensajes.append(f"ERROR: EPANET devolvió código {proc.returncode}. {proc.stderr[:400]}")
+        mensajes.append(tr("ERROR: EPANET devolvió código {proc_returncode}. {proc_stderr_400}").format(proc_returncode=proc.returncode, proc_stderr_400=proc.stderr[:400]))
     datos = inp_mod.leer_rpt(ruta_rpt)
     inp_mod.aplicar_resultados(red, datos)
     return mensajes
@@ -574,7 +862,7 @@ def _asignar_hf(t, carga_ini: float, carga_fin: float, p=None) -> None:
     t.hf = total
     t.hf_continua, t.hf_local_m = _partir_hf(t, total, p)
     t.grad_hidraulico = (
-        1000.0 * t.hf_continua / t.longitud if t.longitud else 0.0
+        1000.0 * t.hf_continua / t.longitud_hidraulica if t.longitud_hidraulica else 0.0
     )
 
 
@@ -587,7 +875,9 @@ def _partir_hf(t, total: float, p) -> tuple:
         local = hyd.hf_local(t.caudal_m3s or 0.0, d, t.k_local) if d > 0 else 0.0
         local = min(local, total)          # no puede pasarse del total
         return total - local, local
-    factor = getattr(p, "factor_perdidas_locales", 0.0)
+    from .red import factor_locales
+
+    factor = factor_locales(p, t)
     continua = total / (1.0 + factor) if factor > -1.0 else total
     return continua, total - continua
 

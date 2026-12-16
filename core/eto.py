@@ -192,19 +192,38 @@ def penman_monteith(
     insolacion_h: Optional[float] = None,
     rs_mj: Optional[float] = None,
     flujo_suelo: float = 0.0,
+    como_cropwat: bool = False,
 ) -> float:
     """ETo en mm/día por Penman-Monteith FAO-56 (ec. 6).
 
     La radiación puede entrar medida (`rs_mj`) o deducirse de las horas de sol.
     `flujo_suelo` es G: cero para paso diario, y para paso mensual la ec. 43.
+
+    `como_cropwat` reproduce la ETo que traen CROPWAT y CLIMWAT. Se dedujo
+    probando variantes contra las 57 estaciones de CLIMWAT de Perú (684 meses):
+    la que mejor cuadra calcula con la temperatura media tanto la presión de
+    saturación, es = e°(Tmed), como la real, ea = HR·e°(Tmed), y toma la
+    radiación de cielo despejado como Rso = 0.75·Ra (ec. 36) en vez de la ec. 37
+    con la altitud. Queda a 0.06 mm/d de media de la ETo de CLIMWAT (el 95 % de
+    los meses a menos de 0.18). FAO-56 calcula es con el promedio de e°(Tmáx) y
+    e°(Tmín) (ec. 12) y advierte que hacerlo con la media subestima la ETo, así
+    que el cálculo por defecto es el de FAO-56; la variante sirve para cuadrar
+    con CROPWAT y CLIMWAT.
     """
     if t_max < t_min:
         t_max, t_min = t_min, t_max
     t_med = (t_max + t_min) / 2.0
     delta = pendiente_curva_vapor(t_med)
     gamma = constante_psicrometrica(altitud_m)
-    es = (presion_vapor_saturacion(t_max) + presion_vapor_saturacion(t_min)) / 2.0
-    ea = presion_vapor_real(t_max, t_min, hr_max, hr_min, hr_media)
+    if como_cropwat:
+        es = presion_vapor_saturacion(t_med)
+        if hr_media is not None:
+            ea = hr_media / 100.0 * es
+        else:
+            ea = presion_vapor_real(t_max, t_min, hr_max, hr_min, hr_media)
+    else:
+        es = (presion_vapor_saturacion(t_max) + presion_vapor_saturacion(t_min)) / 2.0
+        ea = presion_vapor_real(t_max, t_min, hr_max, hr_min, hr_media)
     ea = min(ea, es)
 
     if rs_mj is None:
@@ -214,7 +233,10 @@ def penman_monteith(
     else:
         rs = float(rs_mj)
 
-    rso = radiacion_cielo_despejado(latitud_grados, dia, altitud_m)
+    if como_cropwat:
+        rso = 0.75 * radiacion_extraterrestre(latitud_grados, dia)
+    else:
+        rso = radiacion_cielo_despejado(latitud_grados, dia, altitud_m)
     rns = (1.0 - ALBEDO) * rs
     # la relación Rs/Rso se acota a 1: por encima sería más radiación que con el
     # cielo despejado, que solo puede venir de un dato o una latitud mal puestos
@@ -247,6 +269,11 @@ def viento_a_2m(velocidad: float, altura_medicion_m: float = 2.0) -> float:
 # ---------------------------------------------------------------------------
 
 
+#: Penman-Monteith con e°(Tmed), como CROPWAT (ver `penman_monteith`).
+PENMAN_CROPWAT = "penman_cropwat"
+METODOS_PENMAN = ("penman", PENMAN_CROPWAT)
+
+
 @dataclass
 class MesClima:
     """Datos climáticos de un mes. Lo que falta se queda en None."""
@@ -270,7 +297,7 @@ class SerieMensual:
     """Doce meses de clima, con el método con que se calcula la ETo."""
 
     meses: List[MesClima] = field(default_factory=lambda: [MesClima() for _ in range(12)])
-    metodo: str = "manual"          # "manual" | "hargreaves" | "penman"
+    metodo: str = "manual"          # "manual" | "hargreaves" | "penman" | "penman_cropwat"
     latitud: float = -6.5           # negativa al sur
     altitud: float = 0.0
     avisos: List[str] = field(default_factory=list)
@@ -311,6 +338,7 @@ class SerieMensual:
                 insolacion_h=mes.insolacion,
                 rs_mj=mes.rs,
                 flujo_suelo=self._flujo_suelo(i),
+                como_cropwat=self.metodo == PENMAN_CROPWAT,
             )
         except ValueError as exc:
             self.avisos.append(f"{MESES[i]}: {exc}")

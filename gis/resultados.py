@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 import os
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
@@ -30,13 +32,51 @@ TAMANO_FLECHA_MM = 3.0
 
 from ..core import emisores as emisores_mod
 from ..core.red import Red
-from .deshacer import escritura
+from .deshacer import EscrituraResultados, escritura
+
+
+def _igual(a, b) -> bool:
+    """Mismo valor, contando NULL de QGIS como None y 1.0 como 1."""
+    def limpio(v):
+        if v is None:
+            return None
+        try:
+            if v.isNull():
+                return None
+        except AttributeError:
+            pass
+        return v
+
+    a, b = limpio(a), limpio(b)
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(a)))
+    return a == b
+
+
+def _sin_repetidos(f, valores: Dict[int, object]) -> Dict[int, object]:
+    """Solo los campos que cambian: reescribir lo mismo también cuesta."""
+    try:
+        atributos = f.attributes()
+    except AttributeError:
+        return valores
+    return {
+        i: v for i, v in valores.items()
+        if i >= 0 and not (i < len(atributos) and _igual(atributos[i], v))
+    }
 
 
 def volcar_resultados(
     capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer, red: Red
 ) -> Tuple[int, int]:
-    """Escribe presiones, caudales y velocidades calculados en los atributos."""
+    """Escribe presiones, caudales y velocidades calculados en los atributos.
+
+    Los resultados van por `EscrituraResultados` (al proveedor, de una vez);
+    el diámetro elegido, que es una decisión de diseño, por el búfer de
+    edición, para que Ctrl+Z deshaga un predimensionado. En los dos casos solo
+    se escribe lo que cambia.
+    """
     fn = capa_nodos.fields()
     i_pres, i_carga, i_qe = (
         fn.indexOf("presion"),
@@ -46,20 +86,23 @@ def volcar_resultados(
     # campos de la 0.22: un proyecto anterior no los tiene y se saltan
     i_pct, i_est = fn.indexOf("q_pct"), fn.indexOf("estado_em")
     cambios_n: Dict[int, Dict[int, object]] = {}
-    for f in capa_nodos.getFeatures():
+    for f in _sin_geometria(capa_nodos):
         n = red.nodos.get(str(f["id"] or ""))
         if n is None:
             continue
-        cambios_n[f.id()] = {
+        d = {
             i_pres: round(n.presion, 3) if n.presion is not None else None,
             i_carga: round(n.carga, 3) if n.carga is not None else None,
             i_qe: round(n.caudal_emitido_lh, 3) if n.caudal_emitido_m3s is not None else None,
         }
         if i_pct >= 0:
             pct = emisores_mod.pct_nominal(n)
-            cambios_n[f.id()][i_pct] = round(pct, 1) if pct is not None else None
+            d[i_pct] = round(pct, 1) if pct is not None else None
         if i_est >= 0:
-            cambios_n[f.id()][i_est] = emisores_mod.estado(n)
+            d[i_est] = emisores_mod.estado(n)
+        d = _sin_repetidos(f, d)
+        if d:
+            cambios_n[f.id()] = d
 
     ft = capa_tramos.fields()
     i_q, i_v, i_hf, i_j = (
@@ -79,7 +122,8 @@ def volcar_resultados(
         ft.indexOf("costo_m"),
     )
     cambios_t: Dict[int, Dict[int, object]] = {}
-    for f in capa_tramos.getFeatures():
+    diametros_t: Dict[int, Dict[int, object]] = {}
+    for f in _sin_geometria(capa_tramos):
         t = red.tramos.get(str(f["id"] or ""))
         if t is None:
             continue
@@ -95,27 +139,89 @@ def volcar_resultados(
             d[i_hfc] = round(t.hf_continua, 4) if t.hf_continua is not None else None
         if i_hfl >= 0:
             d[i_hfl] = round(t.hf_local_m, 4) if t.hf_local_m is not None else None
+        d = _sin_repetidos(f, d)
+        if d:
+            cambios_t[f.id()] = d
         if t.tuberia is not None:
-            d.update(
-                {
-                    i_di: round(t.tuberia.di_mm, 2),
-                    i_mat: t.tuberia.material,
-                    i_cla: t.tuberia.clase,
-                    i_nom: t.tuberia.nominal,
-                    i_c: t.tuberia.c_hw,
-                    i_rug: t.tuberia.rug_mm,
-                    i_cos: t.tuberia.costo,
-                }
-            )
-        cambios_t[f.id()] = d
+            tub = _sin_repetidos(f, {
+                i_di: round(t.tuberia.di_mm, 2),
+                i_mat: t.tuberia.material,
+                i_cla: t.tuberia.clase,
+                i_nom: t.tuberia.nominal,
+                i_c: t.tuberia.c_hw,
+                i_rug: t.tuberia.rug_mm,
+                i_cos: t.tuberia.costo,
+            })
+            if tub:
+                diametros_t[f.id()] = tub
 
     if cambios_n:
-        escritura(capa_nodos).changeAttributeValues(cambios_n)
-        capa_nodos.triggerRepaint()
+        EscrituraResultados(capa_nodos).changeAttributeValues(cambios_n)
+    if diametros_t:
+        escritura(capa_tramos).changeAttributeValues(diametros_t)
     if cambios_t:
-        escritura(capa_tramos).changeAttributeValues(cambios_t)
-        capa_tramos.triggerRepaint()
-    return len(cambios_n), len(cambios_t)
+        EscrituraResultados(capa_tramos).changeAttributeValues(cambios_t)
+    for capa in (capa_nodos, capa_tramos):
+        try:
+            capa.triggerRepaint()
+        except (AttributeError, RuntimeError):
+            pass
+    return len(cambios_n), len(cambios_t) + len(set(diametros_t) - set(cambios_t))
+
+
+def escribir_tuberias(capa_tramos: QgsVectorLayer, tuberias: Dict[str, object]) -> int:
+    """Pone otra tubería a los tramos dados, por el búfer de edición (Ctrl+Z).
+
+    `tuberias` es {id del tramo: Tuberia}. Devuelve cuántos tramos cambiaron.
+    """
+    if not tuberias:
+        return 0
+    ft = capa_tramos.fields()
+    indices = {nombre: ft.indexOf(nombre) for nombre in
+               ("di_mm", "material", "clase", "nominal", "c_hw", "rug_mm", "costo_m")}
+    cambios: Dict[int, Dict[int, object]] = {}
+    for f in _sin_geometria(capa_tramos):
+        tub = tuberias.get(str(f["id"] or ""))
+        if tub is None:
+            continue
+        valores = {
+            indices["di_mm"]: round(tub.di_mm, 2),
+            indices["material"]: tub.material,
+            indices["clase"]: tub.clase,
+            indices["nominal"]: tub.nominal,
+            indices["c_hw"]: tub.c_hw,
+            indices["rug_mm"]: tub.rug_mm,
+            indices["costo_m"]: tub.costo,
+        }
+        valores = _sin_repetidos(f, {i: v for i, v in valores.items() if i >= 0})
+        if valores:
+            cambios[f.id()] = valores
+    if cambios:
+        escritura(capa_tramos).changeAttributeValues(cambios)
+        try:
+            capa_tramos.triggerRepaint()
+        except (AttributeError, RuntimeError):
+            pass
+    return len(cambios)
+
+
+def _sin_geometria(capa):
+    """Los elementos sin su geometría: aquí solo hacen falta los atributos."""
+    try:
+        from qgis.core import QgsFeatureRequest
+
+        from ..compat import buscar_enum
+
+        bandera = buscar_enum(QgsFeatureRequest, "NoGeometry")
+        if bandera is None:
+            from qgis.core import Qgis
+
+            bandera = Qgis.FeatureRequestFlag.NoGeometry
+        peticion = QgsFeatureRequest()
+        peticion.setFlags(bandera)
+        return capa.getFeatures(peticion)
+    except Exception:  # noqa: BLE001
+        return capa.getFeatures()
 
 
 def leer_resultados(capa_nodos: QgsVectorLayer, capa_tramos: QgsVectorLayer, red: Red) -> int:
@@ -359,6 +465,7 @@ def _marcador_svg(ruta: str, tamano: float, relleno: str):
         simbolo.changeSymbolLayer(0, capa)
         return simbolo
     except Exception:  # noqa: BLE001 - sin SVG se usa la forma simple
+        silenciado()
         return None
 
 
@@ -374,6 +481,10 @@ def _marcador(forma: str, color: str, tamano: float):
             "outline_width": "0.2",
         }
     )
+
+
+#: pasada en que se pintan los marcadores de bombas y válvulas (las líneas, en la 0)
+NIVEL_MARCADORES = 1
 
 
 def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
@@ -394,12 +505,24 @@ def _linea_con_simbolo(color: str, ancho: float, svg: str, tamano: float):
         marcador = _marcador_svg(ruta, tamano, color)
         if marcador is None:
             return base
+        from . import escala_simbolos
+
+        escala_simbolos.segun_zoom(marcador)
         capa = _capa_marcador_central(marcador)
         if capa is None:
             return base
         simbolo = QgsLineSymbol()
         simbolo.changeSymbolLayer(0, base.symbolLayer(0).clone())
         simbolo.appendSymbolLayer(capa)
+        # niveles de símbolos (0.120.6): el marcador de la bomba o la válvula se
+        # pinta en una pasada posterior a todas las líneas, así ninguna tubería
+        # que se dibuje después lo tapa. Antes había que ponerlo a mano en
+        # Simbología ▸ Niveles de símbolos.
+        try:
+            simbolo.symbolLayer(0).setRenderingPass(0)
+            simbolo.symbolLayer(1).setRenderingPass(NIVEL_MARCADORES)
+        except (AttributeError, TypeError):
+            pass
         return simbolo
     except Exception:  # noqa: BLE001 - sin marcador, la línea de color basta
         return base
@@ -546,6 +669,7 @@ def estilo_tipos_nodo(capa_nodos: QgsVectorLayer) -> None:
         capa_nodos.setRenderer(QgsCategorizedSymbolRenderer("tipo", categorias))
         capa_nodos.triggerRepaint()
     except Exception:  # noqa: BLE001 - la simbología nunca bloquea el trabajo
+        silenciado()
         pass
 
 
@@ -723,7 +847,7 @@ def estilo_estado_emisores(capa_nodos: QgsVectorLayer) -> None:
 
 
 def estilo_sectores(capa: QgsVectorLayer) -> None:
-    """Relleno transparente y borde grueso: el sector no debe tapar la red."""
+    """Relleno transparente y borde grueso: la subunidad no debe tapar la red."""
     from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
 
     try:
@@ -736,6 +860,7 @@ def estilo_sectores(capa: QgsVectorLayer) -> None:
             }
         )
     except Exception:  # noqa: BLE001 - simbología es cosmética, nunca bloquea
+        silenciado()
         return
     capa.setRenderer(QgsSingleSymbolRenderer(simbolo))
     try:
@@ -743,6 +868,37 @@ def estilo_sectores(capa: QgsVectorLayer) -> None:
     except AttributeError:
         pass
     capa.triggerRepaint()
+
+
+def _relleno(capa, propiedades: dict, etiqueta: str = "") -> None:
+    """Simbología simple y, si se pide, una etiqueta con el nombre."""
+    from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
+
+    try:
+        simbolo = QgsFillSymbol.createSimple(propiedades)
+        capa.setRenderer(QgsSingleSymbolRenderer(simbolo))
+    except Exception:  # noqa: BLE001 - simbología es cosmética, nunca bloquea
+        silenciado()
+        return
+    if etiqueta:
+        try:
+            from qgis.core import QgsVectorLayerSimpleLabeling
+
+            from . import etiquetas as etq
+
+            cfg = etq.ajustes(etiqueta, tamano=10.0)
+            capa.setLabeling(QgsVectorLayerSimpleLabeling(cfg))
+            capa.setLabelsEnabled(True)
+        except Exception:  # noqa: BLE001
+            silenciado()
+            pass
+    capa.triggerRepaint()
+
+
+def estilo_lotes(capa: QgsVectorLayer) -> None:
+    """Un relleno muy suave, el contorno marcado y el nombre del fundo encima."""
+    _relleno(capa, {"color": "250,204,21,35", "outline_color": "#a16207",
+                    "outline_width": "0.6"}, etiqueta='"nombre"')
 
 
 def resumen_html(red: Red, res_solver=None, res_adt=None, motor: str = "") -> str:
@@ -812,7 +968,9 @@ def resumen_html(red: Red, res_solver=None, res_adt=None, motor: str = "") -> st
         fila("ADT", f"{res_adt.adt:.2f} m")
         fila("Potencia al eje", f"{res_adt.potencia_eje_kw:.2f} kW ({res_adt.potencia_hp:.1f} HP)")
 
-    velocidades = [t.velocidad for t in red.tramos.values() if t.velocidad]
+    # sin válvulas (su cuerpo va rápido y ya está en su pérdida) ni niples
+    velocidades = [abs(t.velocidad) for t in red.tramos.values()
+                   if t.velocidad and t.es_tuberia and not t.es_niple]
     if velocidades:
         fila("Velocidad máx.", f"{max(velocidades):.2f} m/s (límite {p.v_max:.2f})")
 
@@ -820,6 +978,16 @@ def resumen_html(red: Red, res_solver=None, res_adt=None, motor: str = "") -> st
     if motor:
         encabezado += f" <span style='font-weight:normal'>({motor})</span>"
     html = [f"<h3>{encabezado}</h3><table>", *filas, "</table>"]
+
+    # dónde se va la presión: laterales, terciarias y conducción
+    try:
+        from ..core import perdidas as perdidas_mod
+
+        critico = getattr(res_solver, "nodo_critico", None) if res_solver is not None else None
+        html.append(perdidas_mod.tabla_html(perdidas_mod.resumir(red, critico)))
+    except Exception:  # noqa: BLE001 - un resumen no tumba el informe
+        silenciado()
+        pass
 
     longitudes = red.resumen_longitudes()
     if longitudes:

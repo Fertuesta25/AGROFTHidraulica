@@ -16,14 +16,15 @@ import os
 from typing import List, Optional, Tuple
 
 from ..core.bomba import CatalogoBombas, CurvaBomba
-from ..core import bombas_pedrollo
+from ..core import bombas_hidrostal, bombas_pedrollo
+from ..core import motobombas
 from ..core import etiquetas as etiquetas_mod
 
 
 #: Los catálogos que vienen con el plugin. Se leen del código en cada arranque
 #: y nunca se escriben en el archivo del usuario.
 def catalogos_de_fabrica() -> List[CurvaBomba]:
-    return bombas_pedrollo.curvas()
+    return bombas_pedrollo.curvas() + bombas_hidrostal.curvas() + motobombas.curvas()
 
 
 def con_las_de_fabrica(catalogo: CatalogoBombas) -> CatalogoBombas:

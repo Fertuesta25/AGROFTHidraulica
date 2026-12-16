@@ -12,6 +12,8 @@ from typing import Dict, List, Optional, Tuple
 
 from .bomba import CurvaBomba
 from .catalogo import Emisor, Tuberia
+from .i18n import tr
+from .i18n import tr
 
 
 class TipoNodo(str, Enum):
@@ -37,6 +39,20 @@ TIPOS_FUENTE = (
 
 #: Los que van a [RESERVOIRS]. El tanque va aparte.
 TIPOS_RESERVORIO = (TipoNodo.FUENTE, TipoNodo.RESERVORIO, TipoNodo.BOMBEO)
+
+
+def factor_locales(p, tramo) -> float:
+    """El porcentaje de pérdidas locales que le toca a este tramo (0 si no se cuentan)."""
+    if p is None or not getattr(p, "incluir_perdidas_locales", False):
+        return 0.0
+    lat = getattr(p, "factor_locales_lateral", -1.0)
+    if lat is not None and lat >= 0 and getattr(tramo, "tipo", None) == TipoTramo.LATERAL:
+        return float(lat)
+    return float(getattr(p, "factor_perdidas_locales", 0.0) or 0.0)
+
+
+#: Un tramo de conducción de este largo o menos es un niple: no se juzga su velocidad.
+LARGO_NIPLE = 1.0
 
 
 class TipoTramo(str, Enum):
@@ -69,13 +85,13 @@ class TipoValvula(str, Enum):
     def nombre(self) -> str:
         """Nombre en castellano, el que se muestra junto a la sigla de EPANET."""
         return {
-            TipoValvula.PRV: "Válvula Reductora de Presión",
-            TipoValvula.PSV: "Válvula de Mantenimiento de Presión",
-            TipoValvula.FCV: "Válvula de Control de Caudal",
-            TipoValvula.PBV: "Válvula Rompedora de Presión",
-            TipoValvula.TCV: "Válvula de Regulación por Estrangulamiento",
-            TipoValvula.GPV: "Válvula de Propósito General",
-            TipoValvula.PCV: "Válvula de Control Posicional",
+            TipoValvula.PRV: tr("Válvula Reductora de Presión"),
+            TipoValvula.PSV: tr("Válvula de Mantenimiento de Presión"),
+            TipoValvula.FCV: tr("Válvula de Control de Caudal"),
+            TipoValvula.PBV: tr("Válvula Rompedora de Presión"),
+            TipoValvula.TCV: tr("Válvula de Regulación por Estrangulamiento"),
+            TipoValvula.GPV: tr("Válvula de Propósito General"),
+            TipoValvula.PCV: tr("Válvula de Control Posicional"),
         }[self]
 
     @property
@@ -163,16 +179,14 @@ class Tanque:
     def problemas(self) -> List[str]:
         salida: List[str] = []
         if self.diametro <= 0:
-            salida.append("el diámetro del tanque tiene que ser positivo")
+            salida.append(tr("el diámetro del tanque tiene que ser positivo"))
         if self.nivel_max <= self.nivel_min:
             salida.append(
-                f"el nivel máximo ({self.nivel_max:g} m) no está por encima del "
-                f"mínimo ({self.nivel_min:g} m)"
+                tr("el nivel máximo ({nivel_max:g} m) no está por encima del mínimo ({nivel_min:g} m)").format(nivel_max=self.nivel_max, nivel_min=self.nivel_min)
             )
         if not self.nivel_min <= self.nivel_inicial <= self.nivel_max:
             salida.append(
-                f"el nivel inicial ({self.nivel_inicial:g} m) queda fuera de la "
-                f"franja {self.nivel_min:g}–{self.nivel_max:g} m"
+                tr("el nivel inicial ({nivel_inicial:g} m) queda fuera de la franja {nivel_min:g}–{nivel_max:g} m").format(nivel_inicial=self.nivel_inicial, nivel_min=self.nivel_min, nivel_max=self.nivel_max)
             )
         return salida
 
@@ -190,11 +204,21 @@ class Nodo:
     carga_fija: Optional[float] = None    # m.s.n.m.; define un reservorio
     tanque: Optional[Tanque] = None       # solo si tipo == TANQUE
     etiqueta: str = ""
+    #: cuántos emisores reales representa el nodo: más de uno cuando se
+    #: agrupan, o en el nodo del lateral equivalente. El `emisor` del nodo ya
+    #: viene escalado a ese caudal; esto sirve para hablar de UN emisor
+    #: (su caudal, su porcentaje del nominal) y para contarlos
+    n_emisores: int = 1
 
     # --- resultados ---
     presion: Optional[float] = None       # m.c.a.
     carga: Optional[float] = None         # m.s.n.m.
     caudal_emitido_m3s: Optional[float] = None
+    #: en el nodo de un lateral equivalente: presión mínima y máxima a lo largo
+    #: del lateral, que no tienen por qué estar al final (cuesta abajo, la
+    #: mínima suele quedar a mitad de camino)
+    presion_min_lat: Optional[float] = None
+    presion_max_lat: Optional[float] = None
 
     @property
     def es_consumo(self) -> bool:
@@ -245,6 +269,11 @@ class Tramo:
     k_local: float = 0.0                  # suma de K de accesorios del tramo
     abierto: bool = True
     etiqueta: str = ""
+    #: la subunidad (el polígono) a la que pertenece, del campo `subunidad` de la
+    #: capa. Distingue dos portalaterales que salen del mismo hidrante hacia dos
+    #: subunidades distintas (una válvula cada una) de las dos ramas de un mismo
+    #: portalateral con el hidrante al centro.
+    subunidad: str = ""
     # --- solo si tipo == BOMBA ---
     bomba: Optional[CurvaBomba] = None
     velocidad_bomba: float = 1.0          # ajuste relativo de giro
@@ -262,6 +291,17 @@ class Tramo:
     #: Curva de la válvula, si su tipo la necesita. En la GPV son pares
     #: (caudal L/s, pérdida m); en la PCV, (% de apertura, coeficiente K).
     curva_valvula: List[Tuple[float, float]] = field(default_factory=list)
+    #: Factor de Christiansen del tramo: 1 si todo el caudal sale por el final
+    #: (lo normal), menos de 1 en un lateral equivalente, donde el caudal se va
+    #: repartiendo por el camino entre todos sus emisores. La pérdida de carga
+    #: se calcula con la longitud hidráulica, F·L; la longitud real sigue
+    #: siendo la del dibujo, que es la que va al metrado.
+    factor_salidas: float = 1.0
+
+    @property
+    def longitud_hidraulica(self) -> float:
+        f = self.factor_salidas if self.factor_salidas and self.factor_salidas > 0 else 1.0
+        return self.longitud * min(1.0, f)
 
     @property
     def es_bomba(self) -> bool:
@@ -275,6 +315,18 @@ class Tramo:
     def es_tuberia(self) -> bool:
         """Ni bomba ni válvula: lo que de verdad va a la sección [PIPES]."""
         return not self.es_bomba and not self.es_valvula
+
+    @property
+    def es_niple(self) -> bool:
+        """Trozo de conducción de un metro o menos (un niple, una pieza de unión).
+
+        Su velocidad puede pasar de la máxima sin que importe: con un metro de
+        largo la pérdida es despreciable. No se le aplica el criterio de velocidad
+        para no llenar los avisos de falsas alarmas (en la uva, Q-Q1 y M-M2 a 2.7 m/s).
+        """
+        return (self.es_tuberia
+                and self.tipo in (TipoTramo.MATRIZ, TipoTramo.SECUNDARIA, TipoTramo.IMPULSION)
+                and 0 < (self.longitud or 0.0) <= LARGO_NIPLE + 1e-9)
 
     @property
     def diametro_valvula_m(self) -> float:
@@ -322,6 +374,32 @@ class ParametrosProyecto:
     modelo_demanda: str = "auto"
     presion_servicio_min: float = 0.0     # por debajo de esto el nodo no entrega nada
     presion_servicio_req: float = 0.0     # 0 -> se toma la p_min del emisor
+    # presión que se le exige a un gotero autocompensante para la ADT y el
+    # margen: el mínimo de su rango de compensación más esto (sin pasar de la
+    # nominal). Exigirle la nominal sobredimensiona la bomba.
+    margen_autocompensante: float = 2.0
+    # protección de la conducción frente al golpe de ariete por parada de la
+    # bomba: "ninguna" | "ventosas" (trifuncionales anti-golpe) | "calderin" |
+    # "calderin_ventosas"
+    proteccion_ariete: str = "ninguna"
+    # lo más bajo que se admite en la conducción durante el transitorio, m; con
+    # él se dimensiona el calderín
+    presion_min_transitorio: float = 2.0
+    #: golpe de ariete: las subunidades dejan de descargar cuando su presión baja
+    #: de `presion_cierre_subunidad` (válvula hidráulica que cierra sin presión o
+    #: goteros antidrenantes); si no, siguen vaciando la línea tras la parada
+    subunidades_cierran: bool = False
+    #: temperatura del agua, °C: viscosidad de Darcy-Weisbach y presión de vapor
+    #: del golpe de ariete (0.115.0)
+    temperatura_agua: float = 20.0
+    #: inercia del grupo de bombeo (bomba + motor), kg·m²; 0 = estimarla (Thorley)
+    inercia_grupo: float = 0.0
+    #: válvulas de alivio: «nudo=tarado; nudo=tarado», tarado en m c.a. Limitan
+    #: la presión de la red parada (`presiones.cargas_estaticas`) (0.129.0)
+    valvulas_alivio: str = ""
+    #: frecuencia de la red eléctrica, Hz: la del variador a velocidad nominal
+    frecuencia_red: float = 60.0
+    presion_cierre_subunidad: float = 3.0
     exponente_pda: float = 0.5
     # Criterio de convergencia de EPANET. Su valor por defecto (0.001) está
     # pensado para redes de abastecimiento con caudales en L/s; con emisores de
@@ -330,12 +408,24 @@ class ParametrosProyecto:
     # 0.956 L/h en vez de los 0.605 que exige la fórmula de Wagner.
     precision_epanet: float = 1e-6
     iteraciones_epanet: int = 500
-    metodo_perdida: str = "HW"            # "HW" | "DW"
+    # Darcy-Weisbach por defecto: vale para cualquier diámetro y caudal, y
+    # Hazen-Williams se sale de rango en laterales y tuberías chicas
+    metodo_perdida: str = "DW"            # "HW" | "DW"
     v_max: float = 1.80                   # m/s
     v_min: float = 0.30                   # m/s, para evitar sedimentación
+    v_lavado: float = 0.30                # m/s al final del lateral abierto (ASABE EP405)
     tolerancia_caudal: float = 0.10       # 10% -> regla del 20% con x=0.5
-    incluir_perdidas_locales: bool = True
+    # parte de la variación admisible de la subunidad que se da al lateral; el
+    # resto es del portalateral (Keller y Karmeli: 55 / 45)
+    reparto_lateral: float = 0.55
+    # sin pérdidas locales por defecto: se activan en el panel si se quieren
+    incluir_perdidas_locales: bool = False
     factor_perdidas_locales: float = 0.10  # % de hf continua si no hay detalle
+    #: en los laterales, otro porcentaje; −1 = el mismo que el resto. En un
+    #: lateral los «accesorios» son las inserciones de los emisores, y suele
+    #: convenir contarlas aparte (0 % si ya van en la longitud equivalente del
+    #: emisor, o el valor del fabricante)
+    factor_locales_lateral: float = -1.0
     # bombeo
     eficiencia_bomba: float = 0.70
     eficiencia_motor: float = 0.90
@@ -351,7 +441,11 @@ class ParametrosProyecto:
     h_fertirriego: float = 2.0
     h_valvulas_cabezal: float = 2.0
     h_medidor: float = 1.0
-    margen_seguridad: float = 5.0         # m.c.a.
+    margen_seguridad: float = 5.0         # m.c.a. o %, según `margen_seguridad_modo`
+    #: "m": metros que se suman a la ADT; "pct": porcentaje de la ADT calculada
+    #: (5 % es lo corriente en los libros de cálculo). Los proyectos de antes de
+    #: la 0.82.12 lo tenían en metros.
+    margen_seguridad_modo: str = "m"
     # uniformidad de emisión de Keller y Karmeli: cuántos emisores mojan cada
     # planta. 1 es el caso más exigente; el diseño agronómico lo actualiza
     emisores_por_planta: int = 1
@@ -567,8 +661,8 @@ class Red:
         # --- fuente ---------------------------------------------------------
         if not fuentes:
             errores.append(
-                "La red no tiene fuente. Use «Fuente / bombeo» en la pestaña Dibujo "
-                "para colocar el punto de captación o el reservorio."
+                tr("La red no tiene fuente. Use «Fuente / bombeo» en la pestaña Dibujo "
+                "para colocar el punto de captación o el reservorio.")
             )
 
         # --- tramos mal formados --------------------------------------------
@@ -596,29 +690,23 @@ class Red:
 
         if sin_extremos:
             errores.append(
-                f"{len(sin_extremos)} tramo(s) sin nodo inicial o final: "
-                f"{muestra(sin_extremos)}. Ejecute «Sanear topología» en la pestaña "
-                "Proyecto para engancharlos a los nodos por su geometría."
+                tr("{len_sin_extremos} tramo(s) sin nodo inicial o final: {muestra_sin_extrem}. Ejecute «Sanear topología» en la pestaña Proyecto para engancharlos a los nodos por su geometría.").format(len_sin_extremos=len(sin_extremos), muestra_sin_extrem=muestra(sin_extremos))
             )
         if extremos_inexistentes:
             errores.append(
-                f"{len(extremos_inexistentes)} tramo(s) apuntan a nodos que no existen: "
-                f"{muestra(extremos_inexistentes)}. Ejecute «Sanear topología»."
+                tr("{len_extremos_inexi} tramo(s) apuntan a nodos que no existen: {muestra_extremos_i}. Ejecute «Sanear topología».").format(len_extremos_inexi=len(extremos_inexistentes), muestra_extremos_i=muestra(extremos_inexistentes))
             )
         if mismo_nodo:
             errores.append(
-                f"{len(mismo_nodo)} tramo(s) empiezan y terminan en el mismo nodo: "
-                f"{muestra(mismo_nodo)}."
+                tr("{len_mismo_nodo} tramo(s) empiezan y terminan en el mismo nodo: {muestra_mismo_nodo}.").format(len_mismo_nodo=len(mismo_nodo), muestra_mismo_nodo=muestra(mismo_nodo))
             )
         if sin_longitud:
             errores.append(
-                f"{len(sin_longitud)} tramo(s) con longitud nula: {muestra(sin_longitud)}."
+                tr("{len_sin_longitud} tramo(s) con longitud nula: {muestra_sin_longit}.").format(len_sin_longitud=len(sin_longitud), muestra_sin_longit=muestra(sin_longitud))
             )
         if sin_diametro:
             errores.append(
-                f"{len(sin_diametro)} tramo(s) sin diámetro asignado: "
-                f"{muestra(sin_diametro)}. Use «Predimensionar por velocidad» en la "
-                "pestaña Análisis."
+                tr("{len_sin_diametro} tramo(s) sin diámetro asignado: {muestra_sin_diamet}. Use «Predimensionar por velocidad» en la pestaña Análisis.").format(len_sin_diametro=len(sin_diametro), muestra_sin_diamet=muestra(sin_diametro))
             )
 
         # --- bombas -----------------------------------------------------------
@@ -632,23 +720,20 @@ class Red:
                 curvas_malas.append(f"{t.id}: {problemas[0]}")
         if sin_curva:
             errores.append(
-                f"{len(sin_curva)} bomba(s) sin curva: {muestra(sin_curva)}. "
-                "Defínala en la pestaña Bomba y vuelva a dibujarla, o escriba el "
-                "campo «curva» del tramo como «Q,H; Q,H; Q,H» en L/s y m."
+                tr("{len_sin_curva} bomba(s) sin curva: {muestra_sin_curva}. Defínala en la pestaña Bomba y vuelva a dibujarla, o escriba el campo «curva» del tramo como «Q,H; Q,H; Q,H» en L/s y m.").format(len_sin_curva=len(sin_curva), muestra_sin_curva=muestra(sin_curva))
             )
         for m in curvas_malas[:3]:
-            errores.append(f"Curva de bomba no válida — {m}")
+            errores.append(tr("Curva de bomba no válida — {m}").format(m=m))
 
         # --- tanques ---------------------------------------------------------
         for n in self.tanques():
             if n.tanque is None:
                 errores.append(
-                    f"El tanque {n.id} no tiene niveles definidos. Rellene nivel "
-                    "inicial, mínimo y máximo y el diámetro en su formulario."
+                    tr("El tanque {n_id} no tiene niveles definidos. Rellene nivel inicial, mínimo y máximo y el diámetro en su formulario.").format(n_id=n.id)
                 )
                 continue
             for problema in n.tanque.problemas():
-                errores.append(f"Tanque {n.id}: {problema}.")
+                errores.append(tr("Tanque {n_id}: {problema}.").format(n_id=n.id, problema=problema))
 
         # --- válvulas ---------------------------------------------------------
         errores.extend(self._diagnostico_valvulas(muestra))
@@ -657,8 +742,7 @@ class Red:
         sin_emisor = [n.id for n in self.emisores() if n.emisor is None]
         if sin_emisor:
             errores.append(
-                f"{len(sin_emisor)} nodo(s) marcados como emisor pero sin modelo "
-                f"asignado: {muestra(sin_emisor)}."
+                tr("{len_sin_emisor} nodo(s) marcados como emisor pero sin modelo asignado: {muestra_sin_emisor}.").format(len_sin_emisor=len(sin_emisor), muestra_sin_emisor=muestra(sin_emisor))
             )
 
         # --- conectividad -----------------------------------------------------
@@ -697,32 +781,23 @@ class Red:
 
         for nodo, ids in aguas_abajo.items():
             if len(ids) > 1:
-                repetidas.append(f"{', '.join(sorted(ids))} en {nodo}")
+                repetidas.append(tr("{join_sorted_ids} en {nodo}").format(join_sorted_ids=', '.join(sorted(ids)), nodo=nodo))
 
         if sin_tipo:
             errores.append(
-                f"{len(sin_tipo)} válvula(s) sin tipo: {muestra(sin_tipo)}. Elija "
-                "PRV, PSV, PBV, FCV, TCV, GPV o PCV en el formulario del tramo."
+                tr("{len_sin_tipo} válvula(s) sin tipo: {muestra_sin_tipo}. Elija PRV, PSV, PBV, FCV, TCV, GPV o PCV en el formulario del tramo.").format(len_sin_tipo=len(sin_tipo), muestra_sin_tipo=muestra(sin_tipo))
             )
         if pegadas:
             errores.append(
-                f"{len(pegadas)} válvula(s) reguladoras conectadas directamente a "
-                f"un reservorio, tanque o bombeo: {muestra(pegadas)}. EPANET no lo "
-                "admite —la carga ya está impuesta ahí, no hay nada que regular—: "
-                "intercale un tramo de tubería."
+                tr("{len_pegadas} válvula(s) reguladoras conectadas directamente a un reservorio, tanque o bombeo: {muestra_pegadas}. EPANET no lo admite —la carga ya está impuesta ahí, no hay nada que regular—: intercale un tramo de tubería.").format(len_pegadas=len(pegadas), muestra_pegadas=muestra(pegadas))
             )
         if repetidas:
             errores.append(
-                "Dos reguladoras comparten el nodo de aguas abajo, y EPANET no "
-                f"sabe cuál manda: {'; '.join(repetidas)}."
+                tr("Dos reguladoras comparten el nodo de aguas abajo, y EPANET no sabe cuál manda: {join_repetidas}.").format(join_repetidas='; '.join(repetidas))
             )
         if sin_curva:
             errores.append(
-                f"{len(sin_curva)} válvula(s) GPV sin curva de pérdida: "
-                f"{muestra(sin_curva)}. En el INP la consigna de una GPV no es un "
-                "número sino el identificador de su curva, así que sin ella EPANET "
-                "rechaza el archivo entero. Escriba la curva como «Q,hf; Q,hf; …» "
-                "en L/s y m, o cambie el tipo de válvula."
+                tr("{len_sin_curva} válvula(s) GPV sin curva de pérdida: {muestra_sin_curva}. En el INP la consigna de una GPV no es un número sino el identificador de su curva, así que sin ella EPANET rechaza el archivo entero. Escriba la curva como «Q,hf; Q,hf; …» en L/s y m, o cambie el tipo de válvula.").format(len_sin_curva=len(sin_curva), muestra_sin_curva=muestra(sin_curva))
             )
         return errores
 
@@ -740,28 +815,19 @@ class Red:
         if sueltas and len(huerfanos) >= total - len(fuentes):
             nombres = ", ".join(f.id for f in sueltas)
             return [
-                f"La fuente ({nombres}) no está conectada a ningún tramo, así que "
-                f"los {len(huerfanos)} nodos de la red quedan aislados. "
-                "Dibuje la conducción que la une a la red: pestaña Dibujo → "
-                "«Tubería de conducción» → «Dibujar tubería», desde la fuente hasta "
-                "la cabecera del portalateral. Enganche bien los dos extremos "
-                "(active el autoensamblado de QGIS sobre la capa red_nodos)."
+                tr("La fuente ({nombres}) no está conectada a ningún tramo, así que los {len_huerfanos} nodos de la red quedan aislados. Dibuje la conducción que la une a la red: pestaña Dibujo → «Tubería de conducción» → «Dibujar tubería», desde la fuente hasta la cabecera del portalateral. Enganche bien los dos extremos (active el autoensamblado de QGIS sobre la capa red_nodos).").format(nombres=nombres, len_huerfanos=len(huerfanos))
             ]
 
         if sueltas:
             nombres = ", ".join(f.id for f in sueltas)
             return [
-                f"La fuente {nombres} no tiene ningún tramo conectado. Dibuje la "
-                "tubería de conducción desde ella hasta la red.",
-                f"{len(huerfanos)} de {total} nodos no reciben agua: {muestra(huerfanos)}.",
+                tr("La fuente {nombres} no tiene ningún tramo conectado. Dibuje la tubería de conducción desde ella hasta la red.").format(nombres=nombres),
+                tr("{len_huerfanos} de {total} nodos no reciben agua: {muestra_huerfanos}.").format(len_huerfanos=len(huerfanos), total=total, muestra_huerfanos=muestra(huerfanos)),
             ]
 
         # Hay conducción pero parte de la red quedó suelta
         return [
-            f"{len(huerfanos)} de {total} nodos no están conectados a la fuente: "
-            f"{muestra(huerfanos)}. Suele ser que un extremo de tubería no llegó a "
-            "engancharse: ejecute «Sanear topología» y, si sigue, revise esos puntos "
-            "con el autoensamblado activado."
+            tr("{len_huerfanos} de {total} nodos no están conectados a la fuente: {muestra_huerfanos}. Suele ser que un extremo de tubería no llegó a engancharse: ejecute «Sanear topología» y, si sigue, revise esos puntos con el autoensamblado activado.").format(len_huerfanos=len(huerfanos), total=total, muestra_huerfanos=muestra(huerfanos))
         ]
 
     # ------------------------------------------------------------------

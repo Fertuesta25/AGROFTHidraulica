@@ -5,11 +5,16 @@ Métodos del plugin: el estado vive en la instancia de `AgroftHidraulica`.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
+from qgis.core import QgsProject
+
 from ..compat import vivo
 from ..core.red import TipoNodo
 from ..gis import capas as capas_mod
 from ..gis import constructor
 from ..gis import resultados as res_mod
+from ..gis import topologia as topo_mod
 from ..gis.deshacer import escritura
 from ..gui import generadores as gen_mod
 from ..gui.dialogo_elementos import DialogoTanque, DialogoValvula
@@ -32,6 +37,7 @@ from ..gui.herramientas import (
     HerramientaValvula,
 )
 from .comun import _tabla_telescopica, paso_deshacible
+from ..core.i18n import tr
 
 
 class AccionesDibujo:
@@ -40,11 +46,82 @@ class AccionesDibujo:
     # --- autoensamblado ------------------------------------------------
 
     def _capas_enganchables(self):
+        """Las del plugin, que enganchan siempre: red, subunidades y fundos."""
+        from ..gis import lotes as lotes_mod
+
         return [
             c
-            for c in (self.capa_nodos, self.capa_tramos, self._buscar_capa_sectores())
+            for c in (self.capa_nodos, self.capa_tramos, self._buscar_capa_sectores(),
+                      lotes_mod.buscar_lotes())
             if vivo(c)
         ]
+
+    #: con «todas las capas visibles», como mucho estas (las de más arriba)
+    MAX_CAPAS_VISIBLES = 12
+
+    def _capas_visibles(self):
+        """Las capas vectoriales encendidas en el mapa que no son del plugin."""
+        try:
+            raiz = QgsProject.instance().layerTreeRoot()
+            capas = list(QgsProject.instance().mapLayers().values())
+        except Exception:  # noqa: BLE001
+            silenciado()
+            return []
+        propias = {id(c) for c in self._capas_enganchables()}
+        salida = []
+        for capa in capas:
+            try:
+                if id(capa) in propias or not hasattr(capa, "geometryType"):
+                    continue
+                if capa.name() in capas_mod.CAPAS_CATALOGO or capas_mod._es_vista_derivada(capa):
+                    continue
+                nodo = raiz.findLayer(capa.id()) if raiz is not None else None
+                if nodo is not None and not nodo.isVisible():
+                    continue
+                if capa.geometryType() not in (capas_mod.GEOM_PUNTO, capas_mod.GEOM_LINEA,
+                                               capas_mod.GEOM_POLIGONO):
+                    continue
+            except Exception:  # noqa: BLE001 - una capa rara no estorba
+                silenciado()
+                continue
+            salida.append(capa)
+        return salida[: self.MAX_CAPAS_VISIBLES]
+
+    def _enganchar_a_todo(self) -> bool:
+        """Todas las capas visibles: lo pide el panel, o la herramienta (fundo)."""
+        if getattr(self.herramienta, "enganchar_todo", False):
+            return True
+        return bool(vivo(self.panel) and getattr(self.panel, "enganche_a_todas",
+                                                  lambda: False)())
+
+    def _capas_de_siembra(self):
+        """Las líneas y las plantas del cultivo, si están en el proyecto y se piden.
+
+        No entran con las de la red porque pueden ser decenas de miles de
+        plantas: se leen, como la capa de referencia, solo alrededor de lo que
+        se ve en el mapa.
+        """
+        if not vivo(self.panel) or not getattr(self.panel, "enganche_a_siembra", lambda: False)():
+            return []
+        nombres = (capas_mod.CAPA_LINEAS_SIEMBRA, capas_mod.CAPA_PLANTAS)
+        try:
+            capas = QgsProject.instance().mapLayers().values()
+        except Exception:  # noqa: BLE001
+            silenciado()
+            return []
+        return [c for c in capas if vivo(c) and c.name() in nombres]
+
+    def _capas_extra_de_enganche(self):
+        """Lo que se engancha leyendo solo la zona visible: siembra y referencia."""
+        extras = list(self._capas_de_siembra())
+        referencia = (self.panel.capa_referencia_sector()
+                      if vivo(self.panel) and hasattr(self.panel, "capa_referencia_sector")
+                      else None)
+        if referencia is not None and referencia not in extras:
+            extras.append(referencia)
+        if self._enganchar_a_todo():
+            extras += [c for c in self._capas_visibles() if c not in extras]
+        return extras
 
 
     def _soltar(self):
@@ -53,10 +130,16 @@ class AccionesDibujo:
         Se llama cuando una herramienta no llega a activarse —faltan las capas,
         falta la curva de la bomba—: si no, el botón se quedaría hundido
         sugiriendo que el plugin está esperando un clic que nadie va a atender.
+
+        También suelta la herramienta que hubiera de antes: al cancelar el
+        diálogo del tanque con la bomba puesta, el botón se apagaba pero la
+        bomba seguía en el mapa y el siguiente clic ponía una bomba.
         """
+        if getattr(self, "herramienta", None) is not None and hasattr(self, "soltar_herramienta"):
+            self.soltar_herramienta()   # vuelve aquí con la herramienta ya en None
+            return
         self._clave_activa = None
-        if self.barra is not None:
-            self.barra.marcar(None)
+        self._marcar_herramienta(None)
 
 
     def _usar_herramienta(self, herramienta):
@@ -70,9 +153,33 @@ class AccionesDibujo:
         self._avisar_escala()
         self._activar_enganche()
         self._refrescar_enganche_local(herramienta)
+        try:
+            herramienta.mostrar_atajos = bool(self.panel.atajos_junto_al_cursor())
+        except (AttributeError, RuntimeError):
+            pass
+        salir = getattr(herramienta, "salir", None)
+        if salir is not None:
+            from qgis.PyQt.QtCore import QTimer
+
+            # fuera del evento de teclado: soltar la herramienta dentro de él la
+            # destruiría mientras todavía lo está atendiendo
+            salir.connect(lambda: QTimer.singleShot(0, self.terminar_herramienta))
         self.canvas.setMapTool(herramienta)
-        if self.barra is not None:
-            self.barra.marcar(self._clave_activa)
+        self._marcar_herramienta(self._clave_activa)
+        # las capas que se leen solo alrededor de la vista (siembra, referencia)
+        # hay que volver a leerlas al mover el mapa
+        if not getattr(self, "_extension_conectada", False):
+            try:
+                self.canvas.extentsChanged.connect(self._al_mover_el_mapa)
+                self._extension_conectada = True
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+
+    def _al_mover_el_mapa(self, *_a):
+        if self.herramienta is None or not vivo(self.panel):
+            return
+        if self._capas_extra_de_enganche():
+            self._refrescar_enganche_local()
 
 
     def _tras_dibujar(self, funcion):
@@ -94,13 +201,30 @@ class AccionesDibujo:
 
 
     def _refrescar_enganche_local(self, herramienta=None):
-        """Relee la geometría de las capas para el enganche propio."""
+        """Relee la geometría de las capas para el enganche propio.
+
+        La capa de referencia del panel (linderos, fundos, caminos) entra solo
+        en lo que se ve del mapa, ampliado: puede ser un catastro entero.
+        """
         capas = self._capas_enganchables()
+        extras, extension, crs = [c for c in self._capas_extra_de_enganche()
+                                  if c not in capas], None, None
+        if extras:
+            try:
+                extension = self.canvas.extent()
+                extension.scale(3.0)
+                crs = self.canvas.mapSettings().destinationCrs()
+            except (AttributeError, RuntimeError, TypeError):
+                extension = crs = None
         try:
-            self.enganche_local.refrescar(capas)
+            self.enganche_local.centros = bool(self.panel.enganche_a_centros())
+        except AttributeError:
+            pass
+        try:
+            self.enganche_local.refrescar(capas, extras, extension, crs)
         except Exception as exc:  # noqa: BLE001 - nunca impide dibujar
             self.panel.mensaje(
-                f"No se pudo preparar el enganche del plugin ({type(exc).__name__}).",
+                tr("No se pudo preparar el enganche del plugin ({type_exc___name}).").format(type_exc___name=type(exc).__name__),
                 "aviso",
             )
         destino = herramienta if herramienta is not None else self.herramienta
@@ -108,6 +232,8 @@ class AccionesDibujo:
             destino.enganche_local = self.enganche_local
             if vivo(self.panel):
                 destino.tolerancia_px = self.panel.tolerancia_enganche()
+                if hasattr(destino, "seguir_borde") and hasattr(self.panel, "seguir_borde"):
+                    destino.seguir_borde = self.panel.seguir_borde()
 
 
     def _activar_enganche(self):
@@ -117,10 +243,14 @@ class AccionesDibujo:
         capas = self._capas_enganchables()
         if not capas:
             return
+        # en el autoensamblado de QGIS (el de sus propias herramientas de
+        # edición) entran también las capas del cultivo
+        capas = capas + [c for c in self._capas_de_siembra() if c not in capas]
         tolerancia = self.panel.tolerancia_enganche()
         primera_vez = not self.enganche.activo
         avisos = self.enganche.activar(
-            capas, tolerancia, todas_las_capas=self.panel.enganche_a_todas()
+            capas, tolerancia, todas_las_capas=self.panel.enganche_a_todas(),
+            centros=self.panel.enganche_a_centros(),
         )
         if avisos:
             self.panel.mensajes(avisos)
@@ -140,8 +270,7 @@ class AccionesDibujo:
             return
         self.enganche.restaurar()
         self._clave_activa = None
-        if self.barra is not None:
-            self.barra.marcar(None)
+        self._marcar_herramienta(None)
 
 
     def comprobar_enganche(self):
@@ -150,7 +279,7 @@ class AccionesDibujo:
             return
         capas = self._capas_enganchables()
         if not capas:
-            self.panel.mensaje("No hay capas del plugin a las que engancharse.", "error")
+            self.panel.mensaje(tr("No hay capas del plugin a las que engancharse."), "error")
             return
         avisos = self.enganche.activar(
             capas,
@@ -160,20 +289,20 @@ class AccionesDibujo:
         self.panel.mensajes(avisos, "aviso")
         self.panel.mensaje(self.enganche.estado().replace("\n", "<br>"), "ok")
         self.panel.mensaje(
-            "Lo de arriba es el autoensamblado del proyecto, el que ve el resto "
+            tr("Lo de arriba es el autoensamblado del proyecto, el que ve el resto "
             "de QGIS. Las herramientas del plugin no dependen de él: enganchan "
-            "con un índice propio sobre "
+            "con un índice propio sobre ")
             + ", ".join(c.name() for c in capas)
-            + ", que se relee tras cada dibujo. Así que si esta lista sale "
-            "apagada, el dibujo sigue enganchando igual.",
+            + tr(", que se relee tras cada dibujo. Así que si esta lista sale "
+            "apagada, el dibujo sigue enganchando igual."),
             "info",
         )
         if not self.panel.enganche_de_qgis():
             self.panel.mensaje(
-                "El autoensamblado de QGIS no se consulta (casilla «Usar también "
+                tr("El autoensamblado de QGIS no se consulta (casilla «Usar también "
                 "el autoensamblado de QGIS», apagada desde la 0.8.2): al "
                 "construir su índice, QGIS 4.0 cierra en seco si el proyecto "
-                "guarda una capa que ya no existe.",
+                "guarda una capa que ya no existe."),
                 "info",
             )
         self.panel.alternar_mensajes(True)
@@ -189,8 +318,20 @@ class AccionesDibujo:
         self._usar_herramienta(self.herramienta)
 
 
+    def _asegurar_campos_lateral(self) -> None:
+        """`n_emis` y `f_salidas`, de la 0.29: sin ellos el lateral equivalente
+        perdería su factor de Christiansen al guardarse."""
+        pares = ((self.capa_nodos, "nodos", "n_emis"), (self.capa_tramos, "tramos", "f_salidas"))
+        for capa, cuales, campo in pares:
+            try:
+                if capa.fields().indexOf(campo) < 0:
+                    capas_mod.agregar_campos_faltantes(capa, cuales)
+            except (AttributeError, RuntimeError):
+                continue
+
     @paso_deshacible("Dibujar el lateral")
     def _crear_lateral(self, coords):
+        self._asegurar_campos_lateral()
         cfg = self._con_sector(self.panel.config_lateral(), coords)
         res = generar_lateral(
             self.capa_nodos,
@@ -203,7 +344,7 @@ class AccionesDibujo:
         )
         self.panel.mensajes(res.mensajes, "info")
         self.panel.mensaje(
-            f"Lateral: {res.nodos_creados} nodos, {res.tramos_creados} tramos.", "ok"
+            tr("Lateral: {res_nodos_creados} nodos, {res_tramos_creados} tramos.").format(res_nodos_creados=res.nodos_creados, res_tramos_creados=res.tramos_creados), "ok"
         )
 
 
@@ -214,13 +355,19 @@ class AccionesDibujo:
         self.herramienta = HerramientaPortalateral(
             self.canvas, self.panel.config_portalateral,
             self._tras_dibujar(self._crear_portalateral),
+            al_cambiar_hidrante=getattr(self.panel, "siguiente_hidrante", None),
         )
         self._usar_herramienta(self.herramienta)
 
 
     @paso_deshacible("Dibujar el portalateral")
     def _crear_portalateral(self, coords):
+        self._asegurar_campos_lateral()
         cfg = self._con_sector(self.panel.config_portalateral(), coords)
+        # el hidrante va donde lo pida el panel: al inicio, al final o al centro
+        # del trazo; si ahí ya hay red (un nodo o una tubería), cuelga de ella
+        punto = gen_mod.punto_del_hidrante(coords, cfg) if coords else None
+        cabecera, previos = self._cabecera_en_la_red(punto) if punto else (None, [])
         res = generar_portalateral(
             self.capa_nodos,
             self.capa_tramos,
@@ -229,11 +376,43 @@ class AccionesDibujo:
             self.panel.catalogo_tuberias,
             self.panel.leer_parametros(),
             muestreador_dem=self._muestreador(),
+            nodo_cabecera=cabecera,
         )
-        self.panel.mensajes(res.mensajes, "info")
-        informe = res.informe_dimensionado
-        if informe is not None and getattr(informe, "ok", False):
-            self.panel.mostrar_resumen(_tabla_telescopica(informe))
+        self.panel.mensajes(previos + res.mensajes, "info")
+        informes = [i for i in (res.informes or [res.informe_dimensionado])
+                    if i is not None and getattr(i, "ok", False)]
+        if informes:
+            # sin traer el panel Resultados al frente: se está dibujando, y
+            # taparía el panel Diseño a cada portalateral
+            html = "".join(
+                (f"<h4>Rama {k}</h4>" if len(informes) > 1 else "") + _tabla_telescopica(i)
+                for k, i in enumerate(informes, start=1))
+            self.panel.mostrar_resumen(html, traer=False)
+            self.panel.mensaje(
+                tr("El dimensionado del portalateral está en el panel Resultados, "
+                "pestaña Resumen."),
+                "info",
+            )
+
+
+    def _cabecera_en_la_red(self, punto):
+        """(id del nodo, mensajes) donde arranca el portalateral, si toca la red.
+
+        Si el primer clic cayó sobre un nodo, el portalateral cuelga de él; si
+        cayó a media tubería (por ejemplo, enganchado al centro de un tramo),
+        la tubería se parte allí. Lejos de la red devuelve None y el
+        portalateral lleva su propio hidrante de cabecera, como siempre.
+        """
+        try:
+            tol = max(0.01, self._tolerancia_mapa(3.0))
+        except Exception:  # noqa: BLE001
+            tol = 0.05
+        r = topo_mod.nodo_para_conectar(
+            self.capa_nodos, self.capa_tramos, (punto[0], punto[1]), tol
+        )
+        if not r.ok or not r.ids:
+            return None, list(r.mensajes)
+        return r.ids[0], list(r.mensajes)
 
 
     def activar_tuberia(self):
@@ -283,7 +462,7 @@ class AccionesDibujo:
         f["cota"] = round(m.cota(QgsPointXY(x, y)) or 0.0, 3) if m else 0.0
         escritura(capa).addFeatures([f])
         capa.triggerRepaint()
-        self.panel.mensaje(f"Emisor {f['id']} colocado.", "ok")
+        self.panel.mensaje(tr("Emisor {f_id} colocado.").format(f_id=f['id']), "ok")
 
 
     def activar_fuente(self):
@@ -312,7 +491,7 @@ class AccionesDibujo:
         self._nombre_tanque = dialogo.nombre()
         problemas = self._tanque_por_defecto.problemas()
         if problemas:
-            self.panel.mensaje("Tanque: " + "; ".join(problemas) + ".", "aviso")
+            self.panel.mensaje(tr("Tanque: ") + "; ".join(problemas) + ".", "aviso")
         self.herramienta = HerramientaTanque(
             self.canvas, self._tras_dibujar(self._colocar_tanque)
         )
@@ -343,10 +522,7 @@ class AccionesDibujo:
         escritura(capa).addFeatures([f])
         capa.triggerRepaint()
         self.panel.mensaje(
-            f"Tanque {f['id']}: fondo en {cota:.2f} m.s.n.m., agua a "
-            f"{cota + t.nivel_inicial:.2f} m.s.n.m., {t.volumen_util_m3():.1f} m³ "
-            "útiles. En el cálculo estacionario se comporta como una carga fija en "
-            "su nivel inicial, que es lo que hace EPANET en un solo periodo.",
+            tr("Tanque {f_id}: fondo en {cota:.2f} m.s.n.m., agua a {cota_t_nivel_inici:.2f} m.s.n.m., {t_volumen_util_m3:.1f} m³ útiles. En el cálculo estacionario se comporta como una carga fija en su nivel inicial, que es lo que hace EPANET en un solo periodo.").format(f_id=f['id'], cota=cota, cota_t_nivel_inici=cota + t.nivel_inicial, t_volumen_util_m3=t.volumen_util_m3()),
             "ok",
         )
 
@@ -357,9 +533,7 @@ class AccionesDibujo:
         if not faltan:
             return True
         self.panel.mensaje(
-            "La capa de nodos de este proyecto es anterior al tanque y le faltan "
-            f"los campos {', '.join(faltan)}. Vuelva a crear las capas del proyecto "
-            "o añádalos a mano.",
+            tr("La capa de nodos de este proyecto es anterior al tanque y le faltan los campos {join_faltan}. Vuelva a crear las capas del proyecto o añádalos a mano.").format(join_faltan=', '.join(faltan)),
             "error",
         )
         return False
@@ -418,9 +592,7 @@ class AccionesDibujo:
         if not faltan:
             return True
         self.panel.mensaje(
-            "La capa de tramos de este proyecto es anterior a la válvula y le "
-            f"faltan los campos {', '.join(faltan)}. Vuelva a crear las capas del "
-            "proyecto o añádalos a mano.",
+            tr("La capa de tramos de este proyecto es anterior a la válvula y le faltan los campos {join_faltan}. Vuelva a crear las capas del proyecto o añádalos a mano.").format(join_faltan=', '.join(faltan)),
             "error",
         )
         return False
@@ -443,9 +615,7 @@ class AccionesDibujo:
         escritura(capa).addFeatures([f])
         capa.triggerRepaint()
         self.panel.mensaje(
-            f"Reservorio {f['id']} colocado con el espejo de agua en "
-            f"{cota:.2f} m.s.n.m. Si el nivel real es otro, edite «carga_fija»: "
-            "esa cota es la que empuja toda la red.",
+            tr("Reservorio {f_id} colocado con el espejo de agua en {cota:.2f} m.s.n.m. Si el nivel real es otro, edite «carga_fija»: esa cota es la que empuja toda la red.").format(f_id=f['id'], cota=cota),
             "ok",
         )
 
@@ -487,16 +657,12 @@ class AccionesDibujo:
             return
         if siguen:
             self.panel.mensaje(
-                f"No se pudieron añadir a «{self.capa_nodos.name()}» los campos "
-                f"{', '.join(siguen)}: el cálculo funciona igual, pero no habrá mapa "
-                "del estado de los emisores.",
+                tr("No se pudieron añadir a «{capa_nodos_name}» los campos {join_siguen}: el cálculo funciona igual, pero no habrá mapa del estado de los emisores.").format(capa_nodos_name=self.capa_nodos.name(), join_siguen=', '.join(siguen)),
                 "aviso",
             )
             return
         self.panel.mensaje(
-            f"Se añadieron a «{self.capa_nodos.name()}» los campos {', '.join(faltan)}: "
-            "desde la 0.22 cada emisor guarda qué parte de su caudal nominal entrega "
-            "y si trabaja dentro de su banda de presión.",
+            tr("Se añadieron a «{capa_nodos_name}» los campos {join_faltan}: desde la 0.22 cada emisor guarda qué parte de su caudal nominal entrega y si trabaja dentro de su banda de presión.").format(capa_nodos_name=self.capa_nodos.name(), join_faltan=', '.join(faltan)),
             "aviso",
         )
 
@@ -519,17 +685,12 @@ class AccionesDibujo:
             return          # no es una capa que se pueda migrar; el cálculo sigue
         if siguen:
             self.panel.mensaje(
-                f"No se pudieron añadir a «{self.capa_tramos.name()}» los campos "
-                f"{', '.join(siguen)}: el cálculo funciona igual, pero la pestaña "
-                "Resultados no podrá separar la pérdida por fricción de la de "
-                "accesorios.",
+                tr("No se pudieron añadir a «{capa_tramos_name}» los campos {join_siguen}: el cálculo funciona igual, pero la pestaña Resultados no podrá separar la pérdida por fricción de la de accesorios.").format(capa_tramos_name=self.capa_tramos.name(), join_siguen=', '.join(siguen)),
                 "aviso",
             )
             return
         self.panel.mensaje(
-            f"Se añadieron a «{self.capa_tramos.name()}» los campos "
-            f"{', '.join(faltan)}: desde la 0.9.0 la pérdida de carga se guarda "
-            "separada en fricción y accesorios.",
+            tr("Se añadieron a «{capa_tramos_name}» los campos {join_faltan}: desde la 0.9.0 la pérdida de carga se guarda separada en fricción y accesorios.").format(capa_tramos_name=self.capa_tramos.name(), join_faltan=', '.join(faltan)),
             "aviso",
         )
 
@@ -549,15 +710,12 @@ class AccionesDibujo:
         siguen = [c for c in campos if self.capa_tramos.fields().indexOf(c) < 0]
         if siguen:
             self.panel.mensaje(
-                f"A la capa «{self.capa_tramos.name()}» le faltan los campos "
-                f"{', '.join(siguen)} y no se pudieron añadir. Cree las capas de "
-                "nuevo con «Crear capas del proyecto…» o añádalos a mano.",
+                tr("A la capa «{capa_tramos_name}» le faltan los campos {join_siguen} y no se pudieron añadir. Cree las capas de nuevo con «Crear capas del proyecto…» o añádalos a mano.").format(capa_tramos_name=self.capa_tramos.name(), join_siguen=', '.join(siguen)),
                 "error",
             )
             return False
         self.panel.mensaje(
-            f"Se añadieron a «{self.capa_tramos.name()}» los campos de la bomba "
-            f"({', '.join(faltan)}): el proyecto se hizo con una versión anterior.",
+            tr("Se añadieron a «{capa_tramos_name}» los campos de la bomba ({join_faltan}): el proyecto se hizo con una versión anterior.").format(capa_tramos_name=self.capa_tramos.name(), join_faltan=', '.join(faltan)),
             "aviso",
         )
         return True

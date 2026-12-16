@@ -116,6 +116,10 @@ def _fuente_del_plugin() -> str:
 _ENTORNO = None
 
 
+# la batería comprueba los textos en español, sea cual sea el idioma de la máquina
+os.environ.setdefault("AGROFT_HIDRAULICA_IDIOMA", "es")
+
+
 def _preparar_entorno():
     """Instala los módulos qgis.* simulados una sola vez.
 
@@ -340,6 +344,10 @@ def _construir_entorno():
     class ProyectoFalso(QObject):
         layersAdded = pyqtSignal(list)
         layersRemoved = pyqtSignal(list)
+        # ciclo del proyecto: con estas se guardan los parámetros en el .qgz
+        readProject = pyqtSignal(object)
+        writeProject = pyqtSignal(object)
+        cleared = pyqtSignal()
         _inst = None
 
         @classmethod
@@ -352,6 +360,20 @@ def _construir_entorno():
             super().__init__()
             self._capas = {}
             self._raiz = RaizFalsa()
+            self.entradas = {}
+            self.escrituras = 0
+
+        def writeEntry(self, ambito, clave, valor):
+            """Como QGIS: guarda y deja el proyecto con cambios."""
+            self.entradas[(ambito, clave)] = valor
+            self.escrituras += 1
+            return True
+
+        def readEntry(self, ambito, clave, por_omision=""):
+            """PyQGIS devuelve la pareja (texto, encontrado)."""
+            if (ambito, clave) in self.entradas:
+                return self.entradas[(ambito, clave)], True
+            return por_omision, False
 
         def mapLayers(self):
             return dict(self._capas)
@@ -890,7 +912,7 @@ class TestCicloVida(unittest.TestCase):
         plugin, panel = self._panel()
         try:
             plugin.activar_sector()
-            self.assertIn("No hay capa de sectores", panel.log.toPlainText())
+            self.assertIn("No hay capa de subunidades", panel.log.toPlainText())
             self.assertIsNone(plugin.herramienta)
         finally:
             plugin.unload()
@@ -918,7 +940,8 @@ class TestCicloVida(unittest.TestCase):
             self.restauros = 0
             self.activo = False
 
-        def activar(self, capas, tolerancia=12.0, todas_las_capas=False):
+        def activar(self, capas, tolerancia=12.0, todas_las_capas=False, centros=False):
+            self.centros = centros
             self.llamadas.append(([c for c in capas], tolerancia, todas_las_capas))
             self.activo = True
             return []
@@ -1210,6 +1233,60 @@ class TestCicloVida(unittest.TestCase):
             self.assertIsNone(d.emisor())
             self.assertIsNotNone(d.caudal())
             d.deleteLater()
+        finally:
+            plugin.unload()
+
+    def test_configurar_emisores_por_tipo_de_riego(self):
+        """Tipo de riego que filtra el catálogo, varias subunidades, las
+        seleccionadas en el mapa, la selección y todo el proyecto."""
+        from agroft_hidraulica.core.catalogo import catalogo_emisores_por_defecto
+        from agroft_hidraulica.gui.dialogos import DialogoEmisores
+
+        plugin, panel = self._panel()
+        try:
+            emisores = catalogo_emisores_por_defecto().emisores
+            vistos = []
+
+            def contar(ambito):
+                vistos.append(ambito)
+                return 10
+
+            d = DialogoEmisores(panel, emisores, [(1, "S01"), (2, "S02"), (3, "S03")],
+                                contar, seleccionadas=[2, 3],
+                                tipos=lambda _a: {"gotero": 10})
+            # parte del tipo que ya hay y marca las seleccionadas en el mapa
+            self.assertEqual(d.cmb_tipo.currentData(), "gotero")
+            self.assertEqual(d.ambito(), (2, 3))
+            self.assertTrue(all(d.cmb_emisor.itemData(i).tipo == "gotero"
+                                for i in range(d.cmb_emisor.count())))
+            # aspersión: solo aspersores, y avisa que cambia el tipo de riego
+            d.cmb_tipo.setCurrentIndex(d.cmb_tipo.findData("aspersor"))
+            self.assertGreater(d.cmb_emisor.count(), 0)
+            self.assertTrue(all(d.cmb_emisor.itemData(i).tipo == "aspersor"
+                                for i in range(d.cmb_emisor.count())))
+            self.assertEqual(d.emisor().tipo, "aspersor")
+            self.assertIn("Cambia el tipo de riego", d.lbl_cuenta.text())
+            self.assertIn("L/h", d.lbl_ficha.text())
+            # todas, ninguna, una
+            d._marcar(True)
+            self.assertEqual(d.ambito(), (1, 2, 3))
+            d._marcar(False)
+            self.assertEqual(d.ambito(), ())
+            from agroft_hidraulica.gui import dialogos as dialogos_mod
+            d.lst_subunidades.item(0).setCheckState(dialogos_mod._MARCADO)
+            self.assertEqual(d.ambito(), 1)
+            d.rb_seleccion.setChecked(True)
+            self.assertEqual(d.ambito(), DialogoEmisores.SELECCION)
+            d.rb_todo.setChecked(True)
+            self.assertEqual(d.ambito(), DialogoEmisores.TODA_LA_RED)
+            self.assertIn(DialogoEmisores.TODA_LA_RED, vistos)
+            d.deleteLater()
+            # sin capa de subunidades: todo el proyecto
+            sin = DialogoEmisores(panel, emisores, [], lambda _a: 3)
+            self.assertEqual(sin.ambito(), DialogoEmisores.TODA_LA_RED)
+            sin.deleteLater()
+            # el botón del panel lleva al diálogo
+            self.assertTrue(hasattr(panel, "btn_configurar_emisores"))
         finally:
             plugin.unload()
 
@@ -2148,7 +2225,7 @@ class TestGrupoResultados(unittest.TestCase):
 
         self.assertEqual(
             set(capas_mod.GRUPOS_DERIVADOS),
-            {self.grupo.NOMBRE_GRUPO, self.grupo.NOMBRE_GRUPO_TURNOS},
+            {self.grupo.NOMBRE_GRUPO, self.grupo.NOMBRE_GRUPO_TURNOS, self.grupo.NOMBRE_LEGADO},
         )
 
     def test_las_vistas_no_duplican_datos(self):
@@ -2439,7 +2516,7 @@ class TestBarra(unittest.TestCase):
         """Sin entrada, un icono nuevo saldría del verde por omisión y desentonaría."""
         gen = self._generador()
         nombres = {a.icono for a in self.barra_mod.ACCIONES}
-        nombres |= {icono for _t, icono in self.barra_mod.GRUPOS.values()}
+        nombres |= set(self.barra_mod.ICONO_MENU.values())
         faltan = sorted(n for n in nombres if n not in gen.TARJETA_POR_ICONO)
         self.assertEqual(faltan, [], f"sin color de tarjeta: {faltan}")
 
@@ -2525,7 +2602,7 @@ class TestBarra(unittest.TestCase):
         malos = [
             a.clave
             for a in self.barra_mod.ACCIONES
-            if a.grupo and a.grupo not in self.barra_mod.GRUPOS
+            if a.grupo not in self.barra_mod.BOTONES_ETAPA
         ]
         self.assertEqual(malos, [])
 
@@ -2564,11 +2641,12 @@ class TestBarra(unittest.TestCase):
         plugin.initGui()
         try:
             sueltas = {a.text() for a in plugin.barra.barra.actions()}
+            en_disposicion = {p for p in self.barra_mod.DISPOSICION if isinstance(p, str)}
             for spec in self.barra_mod.ACCIONES:
-                if spec.grupo:
-                    self.assertNotIn(spec.titulo, sueltas, spec.clave)
-                else:
+                if spec.clave in en_disposicion:
                     self.assertIn(spec.titulo, sueltas, spec.clave)
+                else:
+                    self.assertNotIn(spec.titulo, sueltas, spec.clave)
         finally:
             plugin.unload()
 
@@ -2576,11 +2654,10 @@ class TestBarra(unittest.TestCase):
         plugin = self.Plugin(self.Iface())
         plugin.initGui()
         try:
-            self.assertEqual(len(plugin.barra._menus), len(self.barra_mod.GRUPOS))
+            esperados = {t for _e, t, _c in self.barra_mod.ETAPAS}
+            self.assertEqual(len(plugin.barra._menus), len(esperados))
             titulos = {m.title() for m in plugin.barra._menus}
-            self.assertEqual(
-                titulos, {t for t, _ in self.barra_mod.GRUPOS.values()}
-            )
+            self.assertEqual(titulos, esperados)
         finally:
             plugin.unload()
 
@@ -2714,6 +2791,80 @@ class TestBarra(unittest.TestCase):
         tipo = _enum(QtCore.QEvent, "Type", "DeferredDelete")
         self.app.sendPostedEvents(None, tipo)
 
+    # --- menú por etapas, atajos y buscador (0.83) ---------------------
+
+    def test_cada_accion_esta_en_una_sola_etapa(self):
+        vistas = [c for _e, _t, cs in self.barra_mod.ETAPAS for c in cs if c != "|"]
+        repetidas = {c for c in vistas if vistas.count(c) > 1}
+        self.assertEqual(repetidas, set(), f"en dos etapas: {repetidas}")
+        faltan = {a.clave for a in self.barra_mod.ACCIONES} - set(vistas)
+        self.assertEqual(faltan, set(), f"sin etapa: {faltan}")
+        sobran = set(vistas) - {a.clave for a in self.barra_mod.ACCIONES}
+        self.assertEqual(sobran, set(), f"etapas con claves inexistentes: {sobran}")
+
+    def test_las_etapas_van_en_el_orden_del_curso(self):
+        self.assertEqual(
+            [e for e, _t, _c in self.barra_mod.ETAPAS],
+            ["agronomia", "trazado", "elementos", "calculo", "verificacion", "salidas",
+             "proyecto"])
+        self.assertEqual(self.barra_mod.ETAPA_DE["costos"], "salidas")
+        self.assertEqual(self.barra_mod.ETAPA_DE["optimizar"], "salidas")
+        self.assertEqual(self.barra_mod.ETAPA_DE["verificar"], "calculo")
+
+    def test_atajos_sin_repetir_y_sin_los_de_qgis(self):
+        todos = list(self.barra_mod.ATAJOS.values()) + list(self.barra_mod.ATAJOS_ETAPA.values())
+        self.assertEqual(len(todos), len(set(todos)))
+        # ocupados en QGIS 4.2: Actualizar, consola de Python, medir áreas, Locator
+        for ocupado in ("F5", "F6", "F7", "Ctrl+Alt+P", "Ctrl+Shift+A", "Ctrl+K",
+                        "Ctrl+Shift+P", "Ctrl+Alt+R", "Ctrl+Alt+T", "Ctrl+Alt+A"):
+            self.assertNotIn(ocupado, todos)
+        self.assertLessEqual(set(self.barra_mod.ATAJOS), set(self.barra_mod.POR_CLAVE))
+        self.assertLessEqual(set(self.barra_mod.ATAJOS_ETAPA),
+                             {e for e, _t, _c in self.barra_mod.ETAPAS})
+
+    def test_buscar_sin_tildes_y_por_nombre_primero(self):
+        entradas = self.barra_mod.entradas_busqueda()
+        r = self.barra_mod.buscar("perfil", entradas)
+        self.assertEqual(r[0].clave, "perfil")
+        self.assertIn("perfil_conduccion", [e.clave for e in r[:3]])
+        r = self.barra_mod.buscar("calculo ADT", entradas)
+        self.assertEqual(r[0].clave, "adt")
+        r = self.barra_mod.buscar("golpe ariete", entradas)
+        self.assertEqual({e.clave for e in r[:2]}, {"presiones", "simular_ariete"})
+        self.assertEqual(self.barra_mod.buscar("zzzz", entradas), [])
+        todas = self.barra_mod.buscar("", entradas, limite=0)
+        self.assertEqual(len(todas), len(self.barra_mod.ACCIONES))
+        self.assertEqual(todas[0].clave, "agronomia")
+
+    def test_la_entrada_lleva_etapa_y_atajo(self):
+        e = {x.clave: x for x in self.barra_mod.entradas_busqueda()}
+        self.assertEqual(e["calcular_epanet"].atajo, "F9")
+        self.assertEqual(e["calcular_epanet"].etapa, "4. Cálculo")
+        self.assertEqual(e["turnos"].titulo, "Turnos de riego")
+
+    def test_el_menu_principal_va_por_etapas(self):
+        iface = self.Iface()
+        plugin = self.Plugin(iface)
+        plugin.initGui()
+        try:
+            textos = [a.text().replace("&", "") for _m, a in iface.menus]
+            self.assertEqual(textos[0], "Buscar una herramienta…")
+            self.assertEqual(textos[1:], [t.replace("&", "") for _e, t, _c in self.barra_mod.ETAPAS])
+            menu = plugin.barra._menus_etapa["calculo"]
+            nombres = [a.text() for a in menu.actions() if not a.isSeparator()]
+            self.assertEqual(nombres[0], "Verificar red")
+            self.assertEqual(plugin.barra.atajos["calcular_epanet"], "F9")
+            self.assertEqual(plugin.barra.atajos["etapa:trazado"], "Alt+2")
+            self.assertIn("(F9)", plugin.barra.acciones["calcular_epanet"].toolTip())
+            pedidas = []
+            plugin.barra.pedida.connect(pedidas.append)
+            self.assertTrue(plugin.barra.ejecutar("adt"))
+            self.assertEqual(pedidas, ["adt"])
+            self.assertFalse(plugin.barra.ejecutar("no_existe"))
+        finally:
+            plugin.unload()
+        self.assertEqual(iface.menus, [], "unload dejó entradas en el menú")
+
 
 # ---------------------------------------------------------------------------
 # Símbolos del mapa
@@ -2781,7 +2932,7 @@ class TestSectorizar(unittest.TestCase):
         self.assertIn("1.00 ha", d.lbl_cuenta.text())
         # el número es un objetivo, no un contrato: la ventana no puede
         # prometer una cifra exacta que la forma puede obligar a mover
-        self.assertIn("unos", d.lbl_cuenta.text())
+        self.assertIn("unas", d.lbl_cuenta.text())
 
     def test_la_ventana_trae_el_azimut_dibujado_y_deja_corregirlo(self):
         """La precisión de verdad no está en el pulso: está en poder teclearlo."""
@@ -2802,7 +2953,130 @@ class TestSectorizar(unittest.TestCase):
         d.spn_area.setValue(1.5)
         texto = d.lbl_cuenta.text()
         self.assertIn("1.50 ha", texto)
-        self.assertIn("ninguno mayor", texto)
+        # 0.90.2: la promesa es la que se cumple, el tope al fundir
+        self.assertIn("no pasa de un 15 % más", texto)
+
+    def test_superficies_iguales_y_vista_previa(self):
+        """0.90.2: «superficies iguales» no vale con separación, y la vista previa
+        llama a quien abre la ventana con las opciones y el azimut."""
+        from agroft_hidraulica.core import sectorizar as sec
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        llamadas = []
+
+        def previa(opciones, azimut):
+            llamadas.append((opciones, azimut))
+            return f"Vista previa: {opciones.numero} subunidades"
+
+        d = DialogoSectorizar(None, area_ha=6.0, azimut=30.0, previa=previa)
+        d.chk_iguales.setChecked(True)
+        d.spn_numero.setValue(8)
+        d._previsualizar()
+        self.assertIn("8 subunidades", d.lbl_previa.text())
+        op, az = llamadas[-1]
+        self.assertTrue(op.iguales)
+        self.assertAlmostEqual(az, 30.0, places=6)
+        self.assertIn("0.75 ha", d.lbl_cuenta.text())
+        d.spn_tope.setValue(20)
+        self.assertAlmostEqual(d.opciones().tope_fusion, 0.20)
+        d._elegir(d.cmb_criterio, sec.POR_SEPARACION)
+        self.assertFalse(d.chk_iguales.isEnabled())
+        self.assertFalse(d.opciones().iguales)
+
+    def test_propone_subunidades_por_turno(self):
+        """0.92: turnos × subunidades por turno, por el caudal de la válvula."""
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        d = DialogoSectorizar(None, area_ha=48.0, agronomia={"turnos": 4, "caudal_ha": 5.09},
+                              proponer=True)
+        # con 10 L/s por omisión, la propuesta ya está puesta al abrir
+        self.assertEqual(d.spn_numero.value(), 28)
+        self.assertTrue(d.chk_iguales.isChecked())
+        d.spn_valvula.setValue(8.0)
+        self.assertEqual(d.propuesta(), (32, 8))
+        self.assertIn("32 subunidades", d.lbl_propuesta.text())
+        d.usar_propuesta()
+        self.assertEqual(d.spn_numero.value(), 32)
+        self.assertTrue(d.chk_iguales.isChecked())
+        self.assertAlmostEqual(d.opciones().caudal_valvula_ls, 8.0)
+        sin = DialogoSectorizar(None, area_ha=48.0)
+        self.assertFalse(sin.g_agro.isVisibleTo(sin))
+
+    def test_largo_del_lateral_y_portalateral_al_centro(self):
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        d = DialogoSectorizar(None, area_ha=6.0, largo_lateral=90.0, info_lateral="Calculado.")
+        self.assertAlmostEqual(d.opciones().largo_max_u, 180.0)
+        d.chk_centro.setChecked(False)
+        self.assertAlmostEqual(d.opciones().largo_max_u, 90.0)
+        d.spn_lateral.setValue(0.0)
+        self.assertEqual(d.opciones().largo_max_u, 0.0)
+
+    def test_direcciones_y_numeracion(self):
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        d = DialogoSectorizar(None, area_ha=6.0, azimut=10.0,
+                              direcciones=[("la línea dibujada", 10.0),
+                                           ("el lado más largo del fundo", 97.5)])
+        self.assertEqual(d.cmb_direccion.currentIndex(), 0)
+        d.cmb_direccion.setCurrentIndex(1)
+        self.assertAlmostEqual(d.azimut(), 97.5, places=6)
+        # sin fuente no se puede numerar desde ella
+        self.assertFalse(d.cmb_numeracion.model().item(1).isEnabled())
+        con = DialogoSectorizar(None, area_ha=6.0, hay_fuente=True)
+        con.cmb_numeracion.setCurrentIndex(1)
+        self.assertEqual(con.opciones().numeracion, "fuente")
+
+    def test_carreteras_desde_la_ventana(self):
+        """0.92.1: las carreteras se ponen antes de aceptar y entran en la vista previa."""
+        from agroft_hidraulica.gui import dialogo_sectorizar as dlg
+
+        vistas = []
+
+        def previa(opciones, azimut):
+            vistas.append(list(d.trazas_carreteras()))
+            return "ok"
+
+        trazas = [[(0.0, 0.0), (10.0, 0.0)], [(5.0, -5.0), (5.0, 5.0)]]
+        d = dlg.DialogoSectorizar(None, area_ha=6.0, previa=previa, pedir_capa=lambda: trazas)
+        self.assertFalse(d.btn_carreteras.isVisibleTo(d))
+        d._elegir(d.cmb_carretera, dlg.CARRETERA_DE_CAPA)
+        self.assertTrue(d.btn_carreteras.isVisibleTo(d))
+        self.assertEqual(d.btn_carreteras.text(), "Elegir…")
+        d._poner_carreteras()
+        self.assertEqual(d.trazas_carreteras(), trazas)
+        self.assertIn("2 carretera(s)", d.lbl_carreteras.text())
+        d._previsualizar()
+        self.assertEqual(vistas[-1], trazas)
+        # «Ninguna» las anula sin pedirlas de nuevo
+        d._elegir(d.cmb_carretera, dlg.SIN_CARRETERA)
+        self.assertEqual(d.trazas_carreteras(), [])
+        # dibujar: la ventana se cierra con su código para volver luego
+        d._elegir(d.cmb_carretera, dlg.CARRETERA_DIBUJADA)
+        self.assertEqual(d.btn_carreteras.text(), "Dibujar…")
+        d._poner_carreteras()
+        self.assertEqual(d.result(), d.DIBUJAR)
+
+    def test_turnos_al_partir_y_disenar_despues(self):
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        d = DialogoSectorizar(None, area_ha=48.0, agronomia={"turnos": 4, "caudal_ha": 5.09},
+                              proponer=True, hay_fuente=True)
+        op = d.opciones()
+        self.assertEqual(op.turnos, 4)
+        self.assertEqual(op.modo_turnos, "consecutivos")
+        self.assertTrue(d.disenar_despues())
+        d.cmb_turnos.setCurrentIndex(0)
+        self.assertEqual(d.opciones().turnos, 0)
+        sin_fuente = DialogoSectorizar(None, area_ha=6.0)
+        self.assertFalse(sin_fuente.disenar_despues())
+        self.assertEqual(sin_fuente.opciones().turnos, 0)
+
+    def test_sin_vista_previa_la_etiqueta_no_se_ve(self):
+        from agroft_hidraulica.gui.dialogo_sectorizar import DialogoSectorizar
+
+        d = DialogoSectorizar(None, area_ha=6.0)
+        self.assertFalse(d.lbl_previa.isVisibleTo(d))
 
     def test_la_herramienta_ajusta_el_angulo_con_mayusculas(self):
         """Mayús clava el azimut al múltiplo de 15°, sin cambiar la longitud."""
@@ -2856,7 +3130,8 @@ class TestSectorizar(unittest.TestCase):
         pasando todas.
         """
         texto = _fuente_del_plugin()
-        cuerpo = texto.split("def _sectorizar_con_linea")[1].split("\n    def ")[0]
+        # 0.92.1: las dos entradas (subunidad y fundo) pasan por _mostrar_dividir
+        cuerpo = texto.split("def _mostrar_dividir")[1].split("\n    def ")[0]
         self.assertIn("linea_con_azimut", cuerpo)
         self.assertIn("dialogo.azimut()", cuerpo)
 
@@ -2919,7 +3194,7 @@ class TestSectorizar(unittest.TestCase):
         d.spn_calle_par.setValue(8.0)
         self.assertNotEqual(d.lbl_cuenta.text(), limpio)
         self.assertIn("calles", d.lbl_cuenta.text())
-        self.assertIn("sembrados", d.lbl_cuenta.text())
+        self.assertIn("sembradas", d.lbl_cuenta.text())
 
     def test_la_carretera_de_capa_toma_la_linea_seleccionada(self):
         sys.path.insert(0, os.path.join(RAIZ, "tests"))
@@ -3279,7 +3554,7 @@ class TestVentanaEtiquetas(unittest.TestCase):
         from agroft_hidraulica.gui import barra as barra_mod
 
         accion = barra_mod.POR_CLAVE["etiquetas"]
-        self.assertEqual(accion.grupo, "analisis")
+        self.assertEqual(accion.grupo, "salidas")
         self.assertFalse(accion.herramienta)
         self.assertTrue(os.path.exists(barra_mod.ruta_icono(accion.icono)))
 
@@ -3659,11 +3934,15 @@ class TestLongitudFija(unittest.TestCase):
             plugin.unload()
 
     def test_solo_la_conduccion_la_restringe(self):
-        """El lateral no: su medida sale de la separación de emisores."""
+        """El lateral no: su medida sale de la separación de emisores.
+
+        El sector sí, desde la 0.36: su lindero se replantea con cinta y azimut.
+        """
         from agroft_hidraulica.gui import herramientas as h
 
         self.assertTrue(issubclass(h.HerramientaTuberia, h.MezclaLongitudFija))
-        for clase in (h.HerramientaLateral, h.HerramientaPortalateral, h.HerramientaSector):
+        self.assertTrue(issubclass(h.HerramientaSector, h.MezclaLongitudFija))
+        for clase in (h.HerramientaLateral, h.HerramientaPortalateral):
             self.assertFalse(issubclass(clase, h.MezclaLongitudFija), clase.__name__)
 
     def test_el_panel_lo_ofrece_en_su_propio_grupo_de_la_pestana_dibujo(self):
@@ -4358,8 +4637,10 @@ class TestFichaConCatalogoDeFabrica(unittest.TestCase):
     def test_estan_las_sesenta_y_tres(self):
         dialogo, _cat = self._dialogo()
         try:
-            self.assertEqual(len(self._nombres(dialogo)), 63)
+            # 63 Pedrollo, 406 Hidrostal (0.89) y la motobomba
+            self.assertEqual(len(self._nombres(dialogo)), 470)
             self.assertIn("F 50/200A", self._nombres(dialogo))
+            self.assertIn("Honda MAPH-13/3G", self._nombres(dialogo))
         finally:
             dialogo.deleteLater()
 
@@ -4653,6 +4934,43 @@ class TestTurnosDeRiego(unittest.TestCase):
         finally:
             restaurar()
 
+    def test_la_ventana_de_turnos_no_bloquea_el_mapa(self):
+        """0.86: el diálogo de turnos es no modal; «Aceptar» sigue el reparto."""
+        from qgis.PyQt.QtWidgets import QDialog
+
+        falso = self._dialogo_falso(self.caudal_por_sector * 1.5)
+
+        class NoModal(QDialog):
+            def __init__(self, padre, sectores, **kw):
+                super().__init__(None)
+                self._f = falso(padre, sectores, **kw)
+                self.plan = self._f.plan
+
+            def asignacion(self):
+                return self._f.asignacion()
+
+            def calcular_por_turno(self):
+                return False
+
+            def pintar_por_turno(self):
+                return True
+
+        red, nodos, tramos, sectores = self._piezas()
+        plugin, restaurar = self._plugin(red, nodos, tramos, sectores, NoModal)
+        try:
+            plugin.abrir_turnos()
+            d = plugin._dialogo_turnos
+            self.assertFalse(d.isModal())
+            self.assertTrue(d.isVisible())
+            self.assertIsNone(plugin.plan_turnos, "nada se aplica antes de aceptar")
+            plugin.abrir_turnos()          # otra vez: trae la misma ventana
+            self.assertIs(plugin._dialogo_turnos, d)
+            d.accept()
+            self.assertIsNotNone(plugin.plan_turnos)
+            self.assertEqual(len(plugin.plan_turnos.turnos), 2)
+        finally:
+            restaurar()
+
     def test_con_caudal_de_sobra_riega_todo_en_un_turno(self):
         red, nodos, tramos, sectores = self._piezas()
         dialogo = self._dialogo_falso(100.0)
@@ -4779,12 +5097,38 @@ class TestTurnosDeRiego(unittest.TestCase):
         modulo.capas_mod.buscar_capa_sectores = lambda *a, **k: None
         try:
             plugin.abrir_turnos()
-            self.assertIn("sectores", plugin.panel.log.toPlainText())
+            self.assertIn("subunidades", plugin.panel.log.toPlainText())
             self.assertIsNone(plugin.plan_turnos)
         finally:
             modulo.constructor.construir_red = original_c
             modulo.capas_mod.buscar_capa_sectores = original_b
             plugin.unload()
+
+    def test_dialogo_de_turnos_con_objetivo(self):
+        from agroft_hidraulica.core import turnos as nucleo
+        from agroft_hidraulica.core.bomba import CurvaBomba
+        from agroft_hidraulica.gui.dialogo_turnos import DialogoTurnos
+
+        sectores = [
+            nucleo.SectorRiego(id=f"S{i}", nombre=f"Sector {i}", area_ha=1.0,
+                               caudal_ls=5.0, tiempo_h=2.0)
+            for i in range(1, 5)
+        ]
+        curva = CurvaBomba(puntos=[(0.0, 40.0), (0.010, 35.0), (0.020, 25.0)],
+                           rendimientos=[(0.010, 0.55), (0.020, 0.72), (0.030, 0.60)])
+        dialogo = DialogoTurnos(None, sectores, caudal_max=0.0, jornada=20.0,
+                                curva_bomba=curva)
+        try:
+            dialogo.cmb_objetivo.setCurrentIndex(
+                dialogo.cmb_objetivo.findData(nucleo.OBJETIVO_MENOR_CAUDAL))
+            self.assertEqual(len(dialogo.plan.turnos), 4)
+            self.assertIn("menor caudal", dialogo.lbl_resumen.text())
+            dialogo.cmb_objetivo.setCurrentIndex(
+                dialogo.cmb_objetivo.findData(nucleo.OBJETIVO_BOMBA))
+            # el mejor punto está en 20 L/s: un solo turno con los cuatro
+            self.assertEqual(len(dialogo.plan.turnos), 1)
+        finally:
+            dialogo.deleteLater()
 
     def test_el_dialogo_de_turnos_reparte_y_deja_editar(self):
         """El diálogo de verdad, no el doble: se abre, reparte y recalcula.
@@ -4821,6 +5165,39 @@ class TestTurnosDeRiego(unittest.TestCase):
             self.assertEqual(len(dialogo.plan.turnos), 2)
         finally:
             dialogo.deleteLater()
+
+    def test_el_dialogo_de_turnos_lee_los_de_la_capa(self):
+        """Turnos editados a mano en QGIS: el diálogo arranca con ellos, «Repartir
+        automáticamente» los rehace y «Leer los turnos de la capa» los vuelve a poner."""
+        from agroft_hidraulica.core import turnos as nucleo
+        from agroft_hidraulica.gui.dialogo_turnos import DialogoTurnos
+
+        sectores = [
+            nucleo.SectorRiego(id=f"S{i}", nombre=f"S{i}", caudal_ls=5.0, tiempo_h=2.0,
+                               turno=t)
+            for i, t in zip(range(1, 5), (3, 3, 1, 0))
+        ]
+        dialogo = DialogoTurnos(None, sectores, caudal_max=10.0, jornada=20.0)
+        try:
+            self.assertTrue(dialogo.btn_capa.isEnabled())
+            self.assertEqual(dialogo.plan.asignacion(), {"S1": 3, "S2": 3, "S3": 1})
+            self.assertEqual([t.numero for t in dialogo.plan.turnos], [1, 3])
+            self.assertIn("campo «turno»", dialogo.plan.mensajes[0])
+            self.assertTrue(any("sin turno" in a for a in dialogo.plan.alertas))
+            dialogo.repartir()
+            self.assertEqual(len(dialogo.plan.asignacion()), 4)          # todos con turno
+            dialogo.leer_de_la_capa()
+            self.assertEqual(dialogo.plan.asignacion()["S1"], 3)
+        finally:
+            dialogo.deleteLater()
+        # sin turnos en la capa: el reparto de siempre y el botón apagado
+        sin = DialogoTurnos(None, [nucleo.SectorRiego(id=f"S{i}", caudal_ls=5.0, tiempo_h=1.0)
+                                   for i in range(1, 5)], caudal_max=10.0)
+        try:
+            self.assertFalse(sin.btn_capa.isEnabled())
+            self.assertEqual(len(sin.plan.turnos), 2)
+        finally:
+            sin.deleteLater()
 
     def test_el_dialogo_de_turnos_respeta_el_numero_fijo(self):
         from agroft_hidraulica.core import turnos as nucleo
@@ -5063,7 +5440,7 @@ class TestVentanaDeSiembra(unittest.TestCase):
             self.assertEqual(d.elegidos(), [])
             # sin sectores no hay nada que sembrar: no se puede aceptar
             self.assertFalse(d.botones.button(BOTON_OK).isEnabled())
-            self.assertIn("ningún sector", d.lbl_cuenta.text())
+            self.assertIn("ninguna subunidad", d.lbl_cuenta.text())
         finally:
             d.deleteLater()
 
@@ -5966,7 +6343,12 @@ class TestInformesEnElPlugin(unittest.TestCase):
         return self.plugin.panel.log.toPlainText()
 
     def _resumen(self):
-        return self.plugin.panel.resumen.toPlainText()
+        """Todo lo que se ha escrito en el panel Resultados, pestaña que sea."""
+        d = self.plugin.panel.dock_resultados
+        return "\n".join(
+            n.toPlainText()
+            for n in (d.resumen, d.verificaciones, d.informe, d.informe_turnos)
+        )
 
     # --- presión nominal y golpe de ariete -----------------------------
 
@@ -6052,6 +6434,36 @@ class TestInformesEnElPlugin(unittest.TestCase):
         html = self.plugin.componer_memoria()
         self.assertIn("Resultados hidráulicos", html)
         self.assertIn("solver interno", html)
+
+    def test_adt_de_la_red_entera_sin_turnos(self):
+        self.plugin.correr_analisis("interno")
+        self.plugin.calcular_adt()
+        texto = self.plugin.panel.salida_adt.toPlainText()
+        self.assertNotIn("TURNO DE DISEÑO", texto)
+        self.assertIn("BOMBAS QUE SIRVEN", texto)
+
+    def test_adt_del_turno_mas_exigente(self):
+        import copy
+
+        from agroft_hidraulica.core import solver as solver_mod
+
+        chico = copy.deepcopy(self.red)
+        for nid in [f"E{i}" for i in range(11, 21)]:
+            del chico.nodos[nid]
+            del chico.tramos["T" + nid[1:]]
+        grande = copy.deepcopy(self.red)
+        solver_mod.resolver(chico)
+        solver_mod.resolver(grande)
+        self.plugin._redes_turnos = [(1, chico), (2, grande)]
+        self.plugin.calcular_adt()
+        texto = self.plugin.panel.salida_adt.toPlainText()
+        self.assertIn("TURNO DE DISEÑO: T2", texto)
+        self.assertIn("ADT POR TURNO", texto)
+        self.assertEqual(self.plugin._turno_diseno, 2)
+        self.assertAlmostEqual(self.plugin.res_adt.caudal_m3s,
+                               sum(n.caudal_emitido_m3s or 0 for n in grande.nodos.values()
+                                   if n.es_consumo))
+        self.assertIn("ADT por turno", self.plugin.componer_memoria())
 
     def test_memoria_sin_calcular_avisa_y_sale_igual(self):
         ruta = os.path.join(self.dir, "memoria.odt")
@@ -6193,7 +6605,9 @@ class TestCalculoEnSegundoPlano(unittest.TestCase):
         self.gestor.tareas[0].correr()
         self.assertIsNotNone(self.plugin._comparacion)
         self.assertTrue(self.plugin._comparacion.ok)
-        self.assertIn("DDA contra PDA", self.plugin.panel.resumen.toPlainText())
+        self.assertIn(
+            "DDA contra PDA", self.plugin.panel.dock_resultados.verificaciones.toPlainText()
+        )
         self.assertIsNone(self.plugin._tarea_calculo)
         self.assertIn("Comparación DDA y PDA", self.plugin.componer_memoria())
 

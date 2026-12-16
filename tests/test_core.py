@@ -47,6 +47,32 @@ from core.red import (  # noqa: E402
 )
 
 
+class TestPorOmision(unittest.TestCase):
+    def test_darcy_weisbach_y_sin_perdidas_locales(self):
+        from core.red import ParametrosProyecto
+
+        p = ParametrosProyecto()
+        self.assertEqual(p.metodo_perdida, "DW")
+        self.assertFalse(p.incluir_perdidas_locales)
+
+    def test_f_de_christiansen_con_la_formula_del_proyecto(self):
+        pos = [0.5 + i for i in range(100)]
+        q, d = 100 * 2.0 / 3.6e6, 0.0136
+        # con Hazen-Williams es el de siempre, con m = 1.852
+        self.assertAlmostEqual(hyd.factor_salidas_metodo(pos, pos[-1], q, d, "HW"),
+                               hyd.factor_salidas(pos, pos[-1], 1.852))
+        # con Darcy-Weisbach, la suma tramo a tramo con la fórmula real
+        f_dw = hyd.factor_salidas_metodo(pos, pos[-1], q, d, "DW", rug_mm=0.0015)
+        n, total, ant = len(pos), 0.0, 0.0
+        for k, x in enumerate(pos):
+            total += hyd.hf_darcy_weisbach(q * (n - k) / n, x - ant, d, 0.0015)
+            ant = x
+        self.assertAlmostEqual(f_dw, total / hyd.hf_darcy_weisbach(q, pos[-1], d, 0.0015))
+        # en este lateral el exponente efectivo ronda 1.98, no el 1.75 de Blasius:
+        # un m fijo daría un F un 8 % más alto
+        self.assertLess(f_dw, 0.95 * hyd.factor_salidas(pos, pos[-1], 1.75))
+
+
 class TestHidraulica(unittest.TestCase):
     def test_hazen_williams_valor_conocido(self):
         # Q = 50 L/s, D = 200 mm, L = 1000 m, C = 150
@@ -217,10 +243,13 @@ class TestCatalogoDeNorma(unittest.TestCase):
         self.assertAlmostEqual(riego["16 mm"], 13.8, places=3)
         self.assertLess(max(norma.get("16 mm", 0), 0), riego["16 mm"])
 
-    def test_hay_las_cuatro_familias_y_sus_presiones(self):
+    def test_hay_las_cinco_familias_y_sus_presiones(self):
         self.assertEqual(
-            self.cat.materiales(), ["PE riego", "PVC", "PE 80", "PE 100"]
+            self.cat.materiales(), ["PE riego", "Rivulis Hydro PC", "Rivulis Ro-Drip",
+                                    "Rivulis T-Tape", "PVC", "PE 80", "PE 100"]
         )
+        self.assertEqual(self.cat.presiones("Rivulis Ro-Drip"), [0.56, 0.7, 1.05])
+        self.assertEqual(self.cat.presiones("Rivulis Hydro PC"), [3.0, 3.5])
         self.assertEqual(self.cat.presiones("PVC"), [5.0, 7.5, 10.0, 15.0])
         self.assertEqual(self.cat.presiones("PE riego"), [2.5, 4.0])
         self.assertIn(20.0, self.cat.presiones("PE 100"))
@@ -511,8 +540,31 @@ class TestAvisoDelMetodo(unittest.TestCase):
         # quedaran en Hazen-Williams, el cociente saldría menor.
         q = 400 * emisor.q_nom_m3s
         factor = 1.0 / (1.0 + hyd.desvio_hazen_williams(q, self.cinta.di_m))
-        factor *= hyd.factor_christiansen(400, 2.0) / hyd.factor_christiansen(400, 1.852)
+        # el F de Darcy-Weisbach va tramo a tramo, como el lateral de la red
+        f_dw = hyd.factor_christiansen_metodo(400, 400 * 0.10, q, self.cinta.di_m, "DW",
+                                              self.cinta.c_hw, self.cinta.rug_mm)
+        factor *= f_dw / hyd.factor_christiansen(400, 1.852)
         self.assertAlmostEqual(con_dw.hf / con_hw.hf, factor, places=9)
+
+
+class TestExponenteUnico(unittest.TestCase):
+    """El F rápido de Christiansen usa el mismo exponente que el resto (1.75 en DW)."""
+
+    def test_hf_multiple_salidas_dw_igual_que_la_red(self):
+        """El F rápido con Darcy-Weisbach es el mismo que usa el lateral de la red."""
+        q, l_m, d, n = 320 / 3.6e6, 99.75, 0.0138, 200
+        s = l_m / n
+        pos = [s / 2 + i * s for i in range(n)]
+        f_red = hyd.factor_salidas_metodo(pos, pos[-1], q, d, "DW", 150, 0.0015)
+        self.assertAlmostEqual(hyd.factor_christiansen_metodo(n, l_m, q, d, "DW", 150, 0.0015),
+                               f_red, places=12)
+        h = hyd.hf_darcy_weisbach(q, l_m, d, 0.0015)
+        self.assertAlmostEqual(hyd.hf_multiple_salidas(q, l_m, d, n, "DW", rug_mm=0.0015),
+                               h * f_red, places=12)
+
+    def test_hazen_williams_sigue_siendo_la_cerrada(self):
+        self.assertEqual(hyd.factor_christiansen_metodo(30, 30, 0.001, 0.016, "HW"),
+                         hyd.factor_christiansen(30, 1.852, True))
 
 
 class TestMetodoFueraDeRangoEnLaRed(unittest.TestCase):
@@ -1107,6 +1159,7 @@ class TestSolver(unittest.TestCase):
         red = red_lineal(n, sep=sep)
         red.parametros.modo_emisor = ModoEmisor.DEMANDA_FIJA
         red.parametros.incluir_perdidas_locales = False
+        red.parametros.metodo_perdida = "HW"       # Christiansen con m = 1.852
         solver_mod.resolver(red)
         hf_solver = sum(red.tramos[f"T{i}"].hf for i in range(1, n + 1))
 
@@ -1245,6 +1298,63 @@ class TestADT(unittest.TestCase):
         self.assertIn("F1", r.ruta_critica)
 
 
+class TestGravedad(unittest.TestCase):
+    """La fuente arriba: ¿llega sin bomba, o cuánto falta y por qué?"""
+
+    def _adt(self, cota_fuente, emisores=10):
+        red = red_lineal(emisores, cota=100.0, carga=150.0)
+        red.parametros.modo_emisor = ModoEmisor.DEMANDA_FIJA
+        red.nodos["F1"].cota = cota_fuente
+        solver_mod.resolver(red)
+        return calcular_adt(red)
+
+    def test_sobra(self):
+        r = self._adt(160.0)
+        self.assertLess(r.adt, 0)
+        texto = " ".join(r.mensajes)
+        self.assertIn("Alcanza sin bomba y sobran", texto)
+        self.assertNotIn("nula o negativa", texto)
+
+    def test_falta_menos_que_las_perdidas(self):
+        from core.adt import diagnostico_gravedad
+
+        r = self._adt(110.0, emisores=40)
+        conceptos = {c.concepto: c.valor for c in r.componentes}
+        falta, hf = r.adt, conceptos["Pérdida en la red"]
+        if not 0 < falta <= hf:
+            # se ajusta la fuente para caer justo en el caso
+            r = self._adt(100.0 + conceptos["Presión de operación"]
+                          + conceptos.get("Cabezal de riego", 0)
+                          + conceptos.get("Margen de seguridad", 0) + 0.01, emisores=40)
+        texto = " ".join(diagnostico_gravedad(r))
+        self.assertIn("tuberías más grandes", texto)
+
+    def test_falta_mas_que_las_perdidas(self):
+        r = self._adt(101.0)
+        texto = " ".join(r.mensajes)
+        self.assertIn("Hace falta bomba", texto)
+        self.assertIn("POR GRAVEDAD", texto)
+
+    def test_falta_menos_que_cabezal_y_margen(self):
+        # el caso del proyecto de prueba: 17.3 m arriba, red 1.9, cabezal 13, margen 5
+        from core.adt import ComponenteADT, ResultadoADT, diagnostico_gravedad
+
+        comp = [ComponenteADT("Desnivel geométrico", -17.3),
+                ComponenteADT("Pérdida en la red", 1.9),
+                ComponenteADT("Cabezal de riego", 13.0),
+                ComponenteADT("Presión de operación", 15.0),
+                ComponenteADT("Margen de seguridad", 5.0)]
+        r = ResultadoADT(adt=17.6, caudal_m3s=0.0004, componentes=comp, nodo_critico="E260")
+        texto = " ".join(diagnostico_gravedad(r))
+        self.assertIn("13.0 son del cabezal", texto)
+        self.assertIn("bomba pequeña, de 17.6 m", texto)
+        self.assertNotIn("Hace falta bomba", texto)
+
+    def test_con_la_fuente_abajo_no_se_dice_nada(self):
+        r = self._adt(90.0)
+        self.assertFalse(any("GRAVEDAD" in m for m in r.mensajes))
+
+
 class TestMetadatos(unittest.TestCase):
     """metadata.txt es lo que QGIS lee para decidir si el plugin es compatible.
 
@@ -1282,8 +1392,23 @@ class TestMetadatos(unittest.TestCase):
 
         self.assertLess(tupla(minima), tupla(maxima))
 
-    def test_declara_soporte_de_qt6(self):
-        self.assertEqual(self.meta.get("supportsQt6", "").lower(), "true")
+    def test_sale_en_la_lista_de_qgis_4(self):
+        """El repositorio pone en la lista de QGIS 4 lo que llega a 4.99; la
+        marca supportsQt6 ya no la reconoce y pide quitarla (0.134.0)."""
+        maxima = tuple(int(x) for x in self.meta["qgisMaximumVersion"].split("."))
+        self.assertGreaterEqual(maxima, (4, 99))
+        self.assertNotIn("supportsQt6", self.meta)
+
+    def test_lo_que_pide_el_repositorio_oficial(self):
+        for campo in ("repository", "tracker", "homepage"):
+            self.assertTrue(self.meta.get(campo, "").startswith("https://"), campo)
+        self.assertTrue(self.meta["tracker"].endswith("/issues"))
+        carpeta = os.path.dirname(self.ruta)
+        self.assertTrue(os.path.isfile(os.path.join(carpeta, "LICENSE")))
+        # sin HTML en la ficha
+        for campo in ("description", "about"):
+            self.assertNotRegex(self.meta[campo], r"<[a-zA-Z/]", campo)
+        self.assertIn("epyt", self.meta["about"])
 
     def test_campos_obligatorios(self):
         for campo in ("name", "description", "version", "author", "email", "about"):

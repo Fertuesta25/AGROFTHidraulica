@@ -29,10 +29,16 @@ from ..core.dimensionado import (
     dimensionar_portalateral,
     por_velocidad,
 )
-from ..core.hidraulica import presion_admisible_20pct
+from ..core.hidraulica import (
+    exponente_caudal,
+    factor_salidas,
+    factor_salidas_metodo,
+    presion_admisible_20pct,
+)
 from ..core.red import ParametrosProyecto, TipoNodo, TipoTramo
 from ..gis.constructor import BuscadorNodos
 from ..gis.deshacer import escritura
+from ..core.i18n import tr
 
 
 @dataclass
@@ -51,6 +57,10 @@ class ConfigLateral:
     prefijo_tramo: str = "L"
     sector: Optional[geo.Poligono] = None   # recorta el lateral al lindero
     retiro_borde: float = 0.0
+    #: Lateral equivalente: un solo tramo por lateral, con un nodo al final que
+    #: lleva todos sus emisores y el factor de Christiansen en el tramo. Para
+    #: fincas grandes: 100 000 goteros dejan de ser 100 000 nodos
+    equivalente: bool = False
 
 
 @dataclass
@@ -72,6 +82,17 @@ class ConfigPortalateral:
     sector: Optional[geo.Poligono] = None
     retiro_borde: float = 0.0
     recortar_al_sector: bool = True
+    #: Laterales por línea de cultivo (2 en doble línea de goteo, por ejemplo)
+    #: y la distancia entre ellos, centrados en la línea. `separacion_laterales`
+    #: es entonces la distancia entre líneas de cultivo.
+    laterales_por_linea: int = 1
+    entre_laterales: float = 1.0
+    #: Dónde va el hidrante (la entrada de agua) respecto al trazo: «inicio»,
+    #: «final» o «centro». Al centro salen dos ramas desde el mismo hidrante.
+    hidrante: str = "inicio"
+
+
+HIDRANTE_INICIO, HIDRANTE_FINAL, HIDRANTE_CENTRO = "inicio", "final", "centro"
 
 
 @dataclass
@@ -82,6 +103,8 @@ class ResultadoGeneracion:
     ids_tramos: List[str] = field(default_factory=list)
     mensajes: List[str] = field(default_factory=list)
     informe_dimensionado: Optional[object] = None
+    #: con el hidrante al centro, el dimensionado de cada rama
+    informes: List[object] = field(default_factory=list)
 
 
 class _Escritor:
@@ -173,6 +196,21 @@ def _cota(muestreador, punto: geo.Punto) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _hasta(polilinea: Sequence[geo.Punto], s: float) -> List[geo.Punto]:
+    """La polilínea desde el principio hasta la distancia `s`."""
+    salida = [polilinea[0]]
+    acum = 0.0
+    for a, b in zip(polilinea, polilinea[1:]):
+        largo = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+        if acum + largo >= s - 1e-9:
+            t = 0.0 if largo <= 0 else (s - acum) / largo
+            salida.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+            return salida
+        salida.append(b)
+        acum += largo
+    return salida
+
+
 def generar_lateral(
     capa_nodos: QgsVectorLayer,
     capa_tramos: QgsVectorLayer,
@@ -194,23 +232,20 @@ def generar_lateral(
         recortada = geo.recortar_al_poligono(polilinea, cfg.sector, cfg.retiro_borde)
         if len(recortada) < 2:
             res.mensajes.append(
-                f"El lateral arranca fuera del sector «{cfg.sector.nombre or 's/n'}»: "
-                "no se generó. Empiece el trazo dentro del sector o elija «(ninguno)» "
-                "en Sector."
+                tr("El lateral arranca fuera de la subunidad «{cfg_sector_nombre}»: no se generó. Empiece el trazo dentro de la subunidad o elija «(ninguna)» en Subunidad.").format(cfg_sector_nombre=cfg.sector.nombre or 's/n')
             )
             return res
         largo_recortado = geo.longitud(recortada)
         if largo_original - largo_recortado > 0.05:
             res.mensajes.append(
-                f"Lateral recortado al sector «{cfg.sector.nombre or 's/n'}»: "
-                f"{largo_recortado:.1f} m de los {largo_original:.1f} m dibujados"
-                + (f" (retiro de {cfg.retiro_borde:.1f} m)." if cfg.retiro_borde else ".")
+                tr("Lateral recortado a la subunidad «{cfg_sector_nombre}»: {largo_recortado:.1f} m de los {largo_original:.1f} m dibujados").format(cfg_sector_nombre=cfg.sector.nombre or 's/n', largo_recortado=largo_recortado, largo_original=largo_original)
+                + (tr(" (retiro de {cfg_retiro_borde:.1f} m).").format(cfg_retiro_borde=cfg.retiro_borde) if cfg.retiro_borde else ".")
             )
         polilinea = recortada
 
     largo = geo.longitud(polilinea)
     if largo <= 0:
-        res.mensajes.append("La línea dibujada no tiene longitud.")
+        res.mensajes.append(tr("La línea dibujada no tiene longitud."))
         return res
 
     posiciones = geo.puntos_espaciados(
@@ -221,13 +256,12 @@ def generar_lateral(
     )
     if not posiciones:
         res.mensajes.append(
-            f"No cabe ningún emisor: la línea mide {largo:.1f} m y la separación es "
-            f"{cfg.separacion:.1f} m."
+            tr("No cabe ningún emisor: la línea mide {largo:.1f} m y la separación es {cfg_separacion:.1f} m.").format(largo=largo, cfg_separacion=cfg.separacion)
         )
         return res
 
     n_emisores = len(posiciones)
-    g = max(1, int(cfg.agrupar_cada))
+    g = n_emisores if cfg.equivalente else max(1, int(cfg.agrupar_cada))
 
     # --- diámetro ---------------------------------------------------------
     tuberia = cfg.tuberia
@@ -255,13 +289,11 @@ def generar_lateral(
         if informe.tuberia is not None:
             res.mensajes.insert(
                 0,
-                f"Lateral de {n_emisores} emisores ({largo:.1f} m): "
-                f"{informe.tuberia.etiqueta()}, hf = {informe.hf:.2f} m, "
-                f"Δp = {informe.dh_total:.2f} m de {informe.dh_admisible:.2f} m admisibles.",
+                tr("Lateral de {n_emisores} emisores ({largo:.1f} m): {informe_tuberia_et}, hf = {informe_hf:.2f} m, Δp = {informe_dh_total:.2f} m de {informe_dh_admisib:.2f} m admisibles.").format(n_emisores=n_emisores, largo=largo, informe_tuberia_et=informe.tuberia.etiqueta(), informe_hf=informe.hf, informe_dh_total=informe.dh_total, informe_dh_admisib=informe.dh_admisible),
             )
 
     if tuberia is None:
-        res.mensajes.append("No se pudo asignar diámetro al lateral.")
+        res.mensajes.append(tr("No se pudo asignar diámetro al lateral."))
         return res
 
     # --- nodo de cabecera --------------------------------------------------
@@ -290,6 +322,22 @@ def generar_lateral(
         s, pt = grupo[-1]        # el nodo agrupado se sitúa en el último emisor
         n_en_grupo = len(grupo)
         nid = esc.id_nodo(cfg.prefijo_nodo)
+        traza = [anterior_pt, pt]
+        extra = {}
+        if cfg.equivalente:
+            # el tramo sigue el dibujo hasta el último emisor, y lleva el F de
+            # Christiansen de sus salidas: la pérdida sale con F·L
+            traza = _hasta(polilinea, s)
+            # con Darcy-Weisbach, F con la fórmula real y el caudal nominal
+            # del grupo: el exponente cambia a lo largo del lateral
+            extra["f_salidas"] = round(factor_salidas_metodo(
+                [p for p, _x in grupo], s, cfg.emisor.q_nom_m3s * n_en_grupo, tuberia.di_m,
+                parametros.metodo_perdida, tuberia.c_hw, tuberia.rug_mm), 5)
+        etiqueta = ""
+        if cfg.equivalente:
+            etiqueta = tr("lateral equivalente de {n_en_grupo} emisores").format(n_en_grupo=n_en_grupo)
+        elif n_en_grupo > 1:
+            etiqueta = tr("{n_en_grupo} emisores agrupados").format(n_en_grupo=n_en_grupo)
         esc.add_nodo(
             nid,
             pt,
@@ -299,18 +347,20 @@ def generar_lateral(
             p_req=cfg.emisor.p_nom_mca,
             cota=_cota(muestreador_dem, pt),
             subunidad=cfg.subunidad,
-            etiqueta=(f"{n_en_grupo} emisores agrupados" if n_en_grupo > 1 else ""),
+            etiqueta=etiqueta,
+            n_emis=n_en_grupo,
         )
         res.ids_nodos.append(nid)
         tid = esc.id_tramo(cfg.prefijo_tramo)
         esc.add_tramo(
             tid,
-            [anterior_pt, pt],
+            traza,
             tuberia,
             tipo=TipoTramo.LATERAL.value,
             nodo_ini=anterior_id,
             nodo_fin=nid,
             subunidad=cfg.subunidad,
+            **extra,
         )
         res.ids_tramos.append(tid)
         anterior_id, anterior_pt = nid, pt
@@ -322,10 +372,14 @@ def generar_lateral(
             volcar_grupo()
     volcar_grupo()
 
-    if g > 1:
+    if cfg.equivalente:
+        if not escritor:
+            res.mensajes.append(
+                tr("Lateral equivalente: {n_emisores} emisores en un solo nodo al final, con el factor de Christiansen en el tramo.").format(n_emisores=n_emisores)
+            )
+    elif g > 1:
         res.mensajes.append(
-            f"Emisores agrupados de {g} en {g}: el modelo tiene "
-            f"{len(res.ids_nodos)} nodos en lugar de {n_emisores}."
+            tr("Emisores agrupados de {g} en {g}: el modelo tiene {len_res_ids_nodos} nodos en lugar de {n_emisores}.").format(g=g, len_res_ids_nodos=len(res.ids_nodos), n_emisores=n_emisores)
         )
 
     if confirmar:
@@ -368,10 +422,10 @@ def _planificar_laterales(
     cl: ConfigLateral,
     sector: Optional[geo.Poligono],
 ) -> _PlanLaterales:
-    """Largo útil y caudal de cada salida, recortando contra el sector.
+    """Largo útil y caudal de cada salida, recortando contra la subunidad.
 
     Con `lados="auto"` un lado se descarta cuando no cabe ni un emisor dentro
-    del sector: es el caso del portalateral trazado por el lindero, donde los
+    de la subunidad: es el caso del portalateral trazado por el lindero, donde los
     laterales solo pueden ir hacia adentro.
     """
     plan = _PlanLaterales()
@@ -406,14 +460,12 @@ def _planificar_laterales(
         medidos = [l for d in plan.largos for l in d.values()]
         if medidos and (max(medidos) - min(medidos)) > 0.05:
             plan.mensajes.append(
-                f"Laterales ajustados al sector «{sector.nombre or 's/n'}»: entre "
-                f"{min(medidos):.1f} y {max(medidos):.1f} m"
-                + (f", con {cfg.retiro_borde:.1f} m de retiro." if cfg.retiro_borde else ".")
+                tr("Laterales ajustados a la subunidad «{sector_nombre_or_s}»: entre {min_medidos:.1f} y {max_medidos:.1f} m").format(sector_nombre_or_s=sector.nombre or 's/n', min_medidos=min(medidos), max_medidos=max(medidos))
+                + (tr(", con {cfg_retiro_borde:.1f} m de retiro.").format(cfg_retiro_borde=cfg.retiro_borde) if cfg.retiro_borde else ".")
             )
         elif medidos:
             plan.mensajes.append(
-                f"Laterales de {medidos[0]:.1f} m, ajustados al sector "
-                f"«{sector.nombre or 's/n'}»."
+                tr("Laterales de {medidos_0:.1f} m, ajustados a la subunidad «{sector_nombre_or_s}».").format(medidos_0=medidos[0], sector_nombre_or_s=sector.nombre or 's/n')
             )
 
     if cfg.lados == "auto" and sector is not None:
@@ -421,8 +473,7 @@ def _planificar_laterales(
         if len(vivos) == 1:
             nombre = "la izquierda" if vivos[0] == "izq" else "la derecha"
             plan.mensajes.append(
-                f"Laterales solo hacia {nombre}: al otro lado del portalateral no "
-                "hay sector."
+                tr("Laterales solo hacia {nombre}: al otro lado del portalateral no hay subunidad.").format(nombre=nombre)
             )
     return plan
 
@@ -430,16 +481,43 @@ def _planificar_laterales(
 def _sin_laterales(cfg: "ConfigPortalateral", cl: ConfigLateral, sector) -> str:
     if sector is None:
         return (
-            f"El largo de lateral indicado ({cfg.largo_lateral:.1f} m) no admite "
-            f"ningún emisor con separación {cl.separacion:.2f} m."
+            tr("El largo de lateral indicado ({cfg_largo_lateral:.1f} m) no admite ningún emisor con separación {cl_separacion:.2f} m.").format(cfg_largo_lateral=cfg.largo_lateral, cl_separacion=cl.separacion)
         )
     return (
-        f"Ninguna salida del portalateral alcanza a poner un emisor dentro del "
-        f"sector «{sector.nombre or 's/n'}». Compruebe que el trazo esté sobre el "
-        f"sector, que el retiro ({cfg.retiro_borde:.1f} m) no se coma el ancho "
-        f"disponible y que la separación entre emisores ({cl.separacion:.2f} m) "
-        "quepa en él."
+        tr("Ninguna salida del portalateral alcanza a poner un emisor dentro de la subunidad «{sector_nombre_or_s}». Compruebe que el trazo esté sobre la subunidad, que el retiro ({cfg_retiro_borde:.1f} m) no se coma el ancho disponible y que la separación entre emisores ({cl_separacion:.2f} m) quepa en él.").format(sector_nombre_or_s=sector.nombre or 's/n', cfg_retiro_borde=cfg.retiro_borde, cl_separacion=cl.separacion)
     )
+
+
+def corte_al_centro(polilinea: Sequence[geo.Punto], cfg: ConfigPortalateral) -> Optional[float]:
+    """Dónde partir el trazo para el hidrante al centro, o None si no cabe.
+
+    No en la mitad exacta sino en el múltiplo de la separación entre líneas más
+    cercano a ella: así el corte cae entre dos líneas de cultivo y las salidas
+    de las dos ramas siguen en la misma rejilla que tendría el trazo entero.
+    """
+    largo = geo.longitud(polilinea)
+    sep = max(1e-6, float(cfg.separacion_laterales or 0.0))
+    if largo < 2 * sep:
+        return None
+    s = sep * round(largo / 2.0 / sep)
+    return min(max(s, sep), largo - sep)
+
+
+def punto_del_hidrante(polilinea: Sequence[geo.Punto], cfg: ConfigPortalateral):
+    """Dónde va el hidrante según `cfg.hidrante`: para buscar si toca la red."""
+    if not polilinea:
+        return None
+    modo = getattr(cfg, "hidrante", HIDRANTE_INICIO)
+    if modo == HIDRANTE_FINAL:
+        return tuple(polilinea[-1])
+    if modo == HIDRANTE_CENTRO:
+        s = corte_al_centro(polilinea, cfg)
+        if s is not None:
+            return geo.interpolar(polilinea, s)
+    return tuple(polilinea[0])
+
+
+_LADO_OPUESTO = {"izq": "der", "der": "izq"}
 
 
 def generar_portalateral(
@@ -450,8 +528,78 @@ def generar_portalateral(
     catalogo: CatalogoTuberias,
     parametros: ParametrosProyecto,
     muestreador_dem=None,
+    nodo_cabecera: Optional[str] = None,
+) -> ResultadoGeneracion:
+    """El portalateral con su hidrante al inicio, al final o al centro del trazo.
+
+    Al final, es el mismo portalateral dibujado al revés (y con los lados
+    «izquierda» y «derecha» cambiados, que se miden en el sentido del dibujo).
+    Al centro, dos ramas que salen del mismo hidrante, cada una dimensionada
+    con su caudal: con la misma pérdida admisible, cada rama lleva la mitad del
+    agua y el portalateral sale más fino que alimentado por un extremo.
+    `nodo_cabecera` es el nodo de la red que ya está donde va el hidrante.
+    """
+    modo = getattr(cfg, "hidrante", HIDRANTE_INICIO)
+    puntos = [tuple(p) for p in polilinea]
+    if modo == HIDRANTE_FINAL and len(puntos) >= 2:
+        invertido = replace(cfg, lados=_LADO_OPUESTO.get(cfg.lados, cfg.lados))
+        res = _generar_un_portalateral(capa_nodos, capa_tramos, list(reversed(puntos)),
+                                       invertido, catalogo, parametros, muestreador_dem,
+                                       nodo_cabecera)
+        res.mensajes.insert(0, tr("Hidrante al final del trazo."))
+        return res
+    if modo == HIDRANTE_CENTRO and len(puntos) >= 2:
+        s = corte_al_centro(puntos, cfg)
+        if s is None:
+            res = _generar_un_portalateral(capa_nodos, capa_tramos, puntos, cfg, catalogo,
+                                           parametros, muestreador_dem, nodo_cabecera)
+            res.mensajes.insert(0, tr("El trazo es muy corto para dos ramas: hidrante al inicio."))
+            return res
+        antes, despues = geo.partir_en(puntos, s)
+        rama_a = list(reversed(antes))
+        cfg_a = replace(cfg, lados=_LADO_OPUESTO.get(cfg.lados, cfg.lados))
+        res = ResultadoGeneracion()
+        a = _generar_un_portalateral(capa_nodos, capa_tramos, rama_a, cfg_a, catalogo,
+                                     parametros, muestreador_dem, nodo_cabecera)
+        if not a.ids_tramos:
+            a.mensajes.insert(0, tr("Hidrante al centro: la primera rama no se pudo generar."))
+            return a
+        cabecera = nodo_cabecera or a.ids_nodos[0]
+        b = _generar_un_portalateral(capa_nodos, capa_tramos, despues, cfg, catalogo,
+                                     parametros, muestreador_dem, cabecera)
+        for parcial in (a, b):
+            res.nodos_creados += parcial.nodos_creados
+            res.tramos_creados += parcial.tramos_creados
+            res.ids_nodos += parcial.ids_nodos
+            res.ids_tramos += parcial.ids_tramos
+            if parcial.informe_dimensionado is not None:
+                res.informes.append(parcial.informe_dimensionado)
+        res.informe_dimensionado = a.informe_dimensionado
+        res.mensajes.append(
+            tr("Hidrante al centro ({cabecera}): dos ramas de {geo_longitud_rama:.1f} m y {geo_longitud_despu:.1f} m, cada una dimensionada con su caudal.").format(cabecera=cabecera, geo_longitud_rama=geo.longitud(rama_a), geo_longitud_despu=geo.longitud(despues)))
+        res.mensajes += [tr("Rama 1: {m}").format(m=m) for m in a.mensajes]
+        res.mensajes += [tr("Rama 2: {m}").format(m=m) for m in b.mensajes]
+        return res
+    return _generar_un_portalateral(capa_nodos, capa_tramos, puntos, cfg, catalogo,
+                                    parametros, muestreador_dem, nodo_cabecera)
+
+
+def _generar_un_portalateral(
+    capa_nodos: QgsVectorLayer,
+    capa_tramos: QgsVectorLayer,
+    polilinea: Sequence[geo.Punto],
+    cfg: ConfigPortalateral,
+    catalogo: CatalogoTuberias,
+    parametros: ParametrosProyecto,
+    muestreador_dem=None,
+    nodo_cabecera: Optional[str] = None,
 ) -> ResultadoGeneracion:
     """Crea el portalateral, sus salidas y (opcionalmente) sus laterales.
+
+    Con `nodo_cabecera` (el id de un nodo de la red que ya está en el primer
+    punto del trazo) el portalateral cuelga de ese nodo en vez de crear su
+    propio hidrante de cabecera: así queda conectado a la tubería sobre la que
+    se empezó a dibujar.
 
     Si `cfg.telescopico`, dimensiona los tramos por programación dinámica bajo
     el presupuesto de carga admisible; si no, busca el menor diámetro único que
@@ -462,40 +610,47 @@ def generar_portalateral(
 
     sector = cfg.sector if (cfg.sector is not None and cfg.sector.valido()) else None
 
+    inicio_dibujado = polilinea[0] if polilinea else None
     if sector is not None and cfg.recortar_al_sector:
         largo_original = geo.longitud(polilinea)
         recortada = geo.recortar_al_poligono(polilinea, sector, 0.0)
         if len(recortada) < 2:
             res.mensajes.append(
-                f"El trazo del portalateral no arranca dentro del sector "
-                f"«{sector.nombre or 's/n'}»: se dejó tal cual se dibujó."
+                tr("El trazo del portalateral no arranca dentro de la subunidad «{sector_nombre_or_s}»: se dejó tal cual se dibujó.").format(sector_nombre_or_s=sector.nombre or 's/n')
             )
         elif largo_original - geo.longitud(recortada) > 0.05:
             res.mensajes.append(
-                f"Portalateral recortado al sector «{sector.nombre or 's/n'}»: "
-                f"{geo.longitud(recortada):.1f} m de los {largo_original:.1f} m "
-                "dibujados."
+                tr("Portalateral recortado a la subunidad «{sector_nombre_or_s}»: {geo_longitud_recor:.1f} m de los {largo_original:.1f} m dibujados.").format(sector_nombre_or_s=sector.nombre or 's/n', geo_longitud_recor=geo.longitud(recortada), largo_original=largo_original)
             )
             polilinea = recortada
 
     largo = geo.longitud(polilinea)
     if largo <= 0:
-        res.mensajes.append("La línea dibujada no tiene longitud.")
+        res.mensajes.append(tr("La línea dibujada no tiene longitud."))
         return res
 
-    salidas = geo.puntos_espaciados(
-        polilinea, cfg.separacion_laterales, primero_a_mitad=True
+    por_linea = max(1, int(getattr(cfg, "laterales_por_linea", 1) or 1))
+    if por_linea > 1 and cfg.entre_laterales * (por_linea - 1) >= cfg.separacion_laterales:
+        res.mensajes.append(
+            tr("{por_linea} laterales a {cfg_entre_laterale:g} m ocupan {cfg_entre_laterale2:g} m y las líneas de cultivo van cada {cfg_separacion_lat:g} m: los laterales de dos líneas se juntarían. Baje la separación entre laterales de una línea.").format(por_linea=por_linea, cfg_entre_laterale=cfg.entre_laterales, cfg_entre_laterale2=cfg.entre_laterales * (por_linea - 1), cfg_separacion_lat=cfg.separacion_laterales)
+        )
+        return res
+    salidas = geo.salidas_por_linea(
+        polilinea, cfg.separacion_laterales, por_linea, cfg.entre_laterales
     )
+    if por_linea > 1 and salidas:
+        res.mensajes.append(
+            tr("{por_linea} laterales por línea de cultivo, a {cfg_entre_laterale:g} m entre sí: {len_salidas} salidas en el portalateral.").format(por_linea=por_linea, cfg_entre_laterale=cfg.entre_laterales, len_salidas=len(salidas))
+        )
     if not salidas:
         res.mensajes.append(
-            f"No cabe ninguna salida: portalateral de {largo:.1f} m con separación "
-            f"{cfg.separacion_laterales:.1f} m."
+            tr("No cabe ninguna salida: portalateral de {largo:.1f} m con separación {cfg_separacion_lat:.1f} m.").format(largo=largo, cfg_separacion_lat=cfg.separacion_laterales)
         )
         return res
 
     cl = cfg.config_lateral
     if cl is None:
-        res.mensajes.append("Falta la configuración del lateral.")
+        res.mensajes.append(tr("Falta la configuración del lateral."))
         return res
 
     lados_pedidos = (
@@ -503,12 +658,12 @@ def generar_portalateral(
     )
     if cfg.lados == "auto" and sector is None:
         res.mensajes.append(
-            "Sin sector no se puede decidir el lado automáticamente: se generan "
-            "laterales a ambos lados."
+            tr("Sin subunidad no se puede decidir el lado automáticamente: se generan "
+            "laterales a ambos lados.")
         )
 
     # --- largo útil de cada lateral ----------------------------------------
-    # Sin sector todos miden lo mismo. Con sector, cada salida se mide contra el
+    # Sin subunidad todos miden lo mismo. Con ella, cada salida se mide contra el
     # lindero: es lo que hace que una parcela irregular salga bien a la primera.
     plan = _planificar_laterales(salidas, polilinea, lados_pedidos, cfg, cl, sector)
     res.mensajes.extend(plan.mensajes)
@@ -520,8 +675,7 @@ def generar_portalateral(
     omitidas = len(salidas) - len(utiles)
     if omitidas:
         res.mensajes.append(
-            f"{omitidas} salida(s) del portalateral no alimentaban ningún lateral "
-            "dentro del sector: se omitieron."
+            tr("{omitidas} salida(s) del portalateral no alimentaban ningún lateral dentro de la subunidad: se omitieron.").format(omitidas=omitidas)
         )
     largos_salida = [plan.largos[i] for i in utiles]
     q_salida = [plan.caudal[i] for i in utiles]
@@ -554,14 +708,11 @@ def generar_portalateral(
         )
         res.mensajes.extend(informe_lat.mensajes)
         if informe_lat.tuberia is None:
-            res.mensajes.insert(0, "No se pudo asignar diámetro a los laterales.")
+            res.mensajes.insert(0, tr("No se pudo asignar diámetro a los laterales."))
             return res
         cl_efectiva = replace(cl_efectiva, tuberia=informe_lat.tuberia)
         res.mensajes.append(
-            f"Laterales: {informe_lat.tuberia.etiqueta()}, dimensionado sobre el más "
-            f"largo ({plan.largo_max:.1f} m, {n_peor} emisores): "
-            f"hf = {informe_lat.hf:.2f} m, Δp = {informe_lat.dh_total:.2f} m de "
-            f"{informe_lat.dh_admisible:.2f} m admisibles."
+            tr("Laterales: {informe_lat_tuberi}, dimensionado sobre el más largo ({plan_largo_max:.1f} m, {n_peor} emisores): hf = {informe_lat_hf:.2f} m, Δp = {informe_lat_dh_tot:.2f} m de {informe_lat_dh_adm:.2f} m admisibles.").format(informe_lat_tuberi=informe_lat.tuberia.etiqueta(), plan_largo_max=plan.largo_max, n_peor=n_peor, informe_lat_hf=informe_lat.hf, informe_lat_dh_tot=informe_lat.dh_total, informe_lat_dh_adm=informe_lat.dh_admisible)
         )
 
     # --- segmentos del portalateral ---------------------------------------
@@ -592,16 +743,16 @@ def generar_portalateral(
     if dh_adm is None:
         dh_total_subunidad = presion_admisible_20pct(
             cl.emisor.p_nom_mca,
-            cl.emisor.x,
+            cl.emisor.exponente_local(),
             parametros.tolerancia_caudal,
             cl.emisor.p_min_mca,
             cl.emisor.p_max_mca,
         )
-        # reparto clásico: 55% al lateral, 45% al portalateral
-        dh_adm = 0.45 * dh_total_subunidad
+        # lo que no es del lateral es del portalateral (55 / 45 por defecto)
+        parte = 1.0 - min(0.95, max(0.05, getattr(parametros, "reparto_lateral", 0.55) or 0.55))
+        dh_adm = parte * dh_total_subunidad
         res.mensajes.append(
-            f"Carga admisible del portalateral no indicada: se usó el 45% de la "
-            f"variación admisible de la subunidad ({dh_adm:.2f} m)."
+            tr("Carga admisible del portalateral no indicada: se usó el {parte:.0%} de la variación admisible de la subunidad ({dh_adm:.2f} m).").format(parte=parte, dh_adm=dh_adm)
         )
 
     # --- dimensionamiento --------------------------------------------------
@@ -620,30 +771,37 @@ def generar_portalateral(
 
     if not informe.ok:
         if cfg.tuberia_unica is None:
-            res.mensajes.insert(0, "No se pudo dimensionar el portalateral.")
+            res.mensajes.insert(0, tr("No se pudo dimensionar el portalateral."))
             return res
         asignacion = [(s, cfg.tuberia_unica) for s in segmentos]
     else:
         asignacion = informe.asignacion
         res.mensajes.insert(
             0,
-            f"Portalateral de {largo:.1f} m, {n_salidas} salidas, "
-            f"{informe.n_diametros} diámetro(s): hf = {informe.hf_total:.2f} m, "
-            f"Δp = {informe.dh_total:.2f} m de {dh_adm:.2f} m admisibles.",
+            tr("Portalateral de {largo:.1f} m, {n_salidas} salidas, {informe_n_diametro} diámetro(s): hf = {informe_hf_total:.2f} m, Δp = {informe_dh_total:.2f} m de {dh_adm:.2f} m admisibles.").format(largo=largo, n_salidas=n_salidas, informe_n_diametro=informe.n_diametros, informe_hf_total=informe.hf_total, informe_dh_total=informe.dh_total, dh_adm=dh_adm),
         )
 
     # --- crear nodo de cabecera -------------------------------------------
     p0 = polilinea[0]
-    nodo_cab = esc.id_nodo(cfg.prefijo_nodo + "0")
-    esc.add_nodo(
-        nodo_cab,
-        p0,
-        tipo=TipoNodo.HIDRANTE.value,
-        cota=_cota(muestreador_dem, p0),
-        subunidad=cfg.subunidad,
-        etiqueta="cabecera de portalateral",
-    )
-    res.ids_nodos.append(nodo_cab)
+    if nodo_cabecera and inicio_dibujado is not None and geo.distancia(p0, inicio_dibujado) > 0.05:
+        res.mensajes.append(
+            tr("El portalateral se recortó a la subunidad y ya no arranca sobre el nodo {nodo_cabecera}: se le puso su propia cabecera, sin conectar.").format(nodo_cabecera=nodo_cabecera)
+        )
+        nodo_cabecera = None
+    if nodo_cabecera:
+        nodo_cab = nodo_cabecera
+        res.mensajes.append(tr("Portalateral conectado a la red en el nodo {nodo_cab}.").format(nodo_cab=nodo_cab))
+    else:
+        nodo_cab = esc.id_nodo(cfg.prefijo_nodo + "0")
+        esc.add_nodo(
+            nodo_cab,
+            p0,
+            tipo=TipoNodo.HIDRANTE.value,
+            cota=_cota(muestreador_dem, p0),
+            subunidad=cfg.subunidad,
+            etiqueta="cabecera de portalateral",
+        )
+        res.ids_nodos.append(nodo_cab)
 
     anterior_id = nodo_cab
     for i, (seg, tub) in enumerate(asignacion):
@@ -792,11 +950,11 @@ def generar_bomba(
     """
     res = ResultadoGeneracion()
     if len(polilinea) < 2:
-        res.mensajes.append("La bomba se dibuja con dos clics: succión e impulsión.")
+        res.mensajes.append(tr("La bomba se dibuja con dos clics: succión e impulsión."))
         return res
     if cfg.curva is None or cfg.curva.vacia:
         res.mensajes.append(
-            "Defina primero la curva de la bomba en la pestaña Dibujo → Bomba."
+            tr("Defina primero la curva de la bomba en la pestaña Dibujo → Bomba.")
         )
         return res
     problemas = cfg.curva.problemas()
@@ -829,10 +987,10 @@ def generar_bomba(
         )
 
     if not n_ini or not n_fin:
-        res.mensajes.append("No se pudieron resolver los extremos de la bomba.")
+        res.mensajes.append(tr("No se pudieron resolver los extremos de la bomba."))
         return res
     if n_ini == n_fin:
-        res.mensajes.append("Los dos clics cayeron en el mismo nodo: la bomba no se creó.")
+        res.mensajes.append(tr("Los dos clics cayeron en el mismo nodo: la bomba no se creó."))
         return res
 
     esc = _Escritor(capa_nodos, capa_tramos)
@@ -857,16 +1015,13 @@ def generar_bomba(
 
     curva = cfg.curva
     res.mensajes.append(
-        f"Bomba {tid}: {n_ini} → {n_fin}. Cierre {curva.carga(0.0, cfg.velocidad):.1f} m, "
-        f"caudal máximo {curva.q_max() * cfg.velocidad * 1000:.2f} L/s."
-        + (f" Se creó el nodo de succión {n_ini}." if creado_succion else "")
-        + (f" Se creó el nodo de impulsión {n_fin}." if creado_impulsion else "")
+        tr("Bomba {tid}: {n_ini} → {n_fin}. Cierre {curva_carga_0_0_cf:.1f} m, caudal máximo {curva_q_max_cfg_ve:.2f} L/s.").format(tid=tid, n_ini=n_ini, n_fin=n_fin, curva_carga_0_0_cf=curva.carga(0.0, cfg.velocidad), curva_q_max_cfg_ve=curva.q_max() * cfg.velocidad * 1000)
+        + (tr(" Se creó el nodo de succión {n_ini}.").format(n_ini=n_ini) if creado_succion else "")
+        + (tr(" Se creó el nodo de impulsión {n_fin}.").format(n_fin=n_fin) if creado_impulsion else "")
     )
     if creado_succion and cfg.profundidad_nivel <= 0:
         res.mensajes.append(
-            f"El nodo {n_ini} quedó con el nivel del agua a ras del terreno. Si es un "
-            "pozo, ponga la profundidad del nivel dinámico antes de dibujar, o edite "
-            "su campo «carga_fija»."
+            tr("El nodo {n_ini} quedó con el nivel del agua a ras del terreno. Si es un pozo, ponga la profundidad del nivel dinámico antes de dibujar, o edite su campo «carga_fija».").format(n_ini=n_ini)
         )
     return res
 
@@ -904,12 +1059,12 @@ def generar_valvula(
     """
     res = ResultadoGeneracion()
     if len(polilinea) < 2:
-        res.mensajes.append("La válvula se dibuja con dos clics: aguas arriba y abajo.")
+        res.mensajes.append(tr("La válvula se dibuja con dos clics: aguas arriba y abajo."))
         return res
     if cfg.tipo_valvula is None:
         res.mensajes.append(
-            "Elija el tipo de válvula (PRV, PSV, PBV, FCV, TCV, GPV o PCV) antes de "
-            "dibujarla."
+            tr("Elija el tipo de válvula (PRV, PSV, PBV, FCV, TCV, GPV o PCV) antes de "
+            "dibujarla.")
         )
         return res
 
@@ -926,11 +1081,11 @@ def generar_valvula(
             QgsPointXY(*p_fin), cota=_cota(muestreador_dem, p_fin), subunidad=cfg.subunidad
         )
     if not n_ini or not n_fin:
-        res.mensajes.append("No se pudieron resolver los extremos de la válvula.")
+        res.mensajes.append(tr("No se pudieron resolver los extremos de la válvula."))
         return res
     if n_ini == n_fin:
         res.mensajes.append(
-            "Los dos clics cayeron en el mismo nodo: la válvula no se creó."
+            tr("Los dos clics cayeron en el mismo nodo: la válvula no se creó.")
         )
         return res
 
@@ -957,8 +1112,7 @@ def generar_valvula(
     res.nodos_creados = buscador.creados
     tipo = cfg.tipo_valvula
     res.mensajes.append(
-        f"Válvula {tid}: {n_ini} → {n_fin}. {getattr(tipo, 'etiqueta', tipo)}, "
-        f"consigna {cfg.consigna:g} {getattr(tipo, 'unidad_consigna', '')}."
+        tr("Válvula {tid}: {n_ini} → {n_fin}. {getattr_tipo_etiqu}, consigna {cfg_consigna:g} {getattr_tipo_unida}.").format(tid=tid, n_ini=n_ini, n_fin=n_fin, getattr_tipo_etiqu=getattr(tipo, 'etiqueta', tipo), cfg_consigna=cfg.consigna, getattr_tipo_unida=getattr(tipo, 'unidad_consigna', ''))
     )
     return res
 
@@ -980,12 +1134,12 @@ def generar_tuberia(
     """
     res = ResultadoGeneracion()
     if len(polilinea) < 2:
-        res.mensajes.append("La tubería necesita al menos dos puntos.")
+        res.mensajes.append(tr("La tubería necesita al menos dos puntos."))
         return res
 
     largo = geo.longitud(polilinea)
     if largo <= 0:
-        res.mensajes.append("La línea dibujada no tiene longitud.")
+        res.mensajes.append(tr("La línea dibujada no tiene longitud."))
         return res
 
     buscador = BuscadorNodos(capa_nodos, tolerancia)
@@ -1001,10 +1155,10 @@ def generar_tuberia(
         QgsPointXY(*p_fin), cota=_cota(muestreador_dem, p_fin), subunidad=cfg.subunidad
     )
     if not n_ini or not n_fin:
-        res.mensajes.append("No se pudieron resolver los extremos de la tubería.")
+        res.mensajes.append(tr("No se pudieron resolver los extremos de la tubería."))
         return res
     if n_ini == n_fin:
-        res.mensajes.append("Los dos extremos caen en el mismo nodo: la tubería no se creó.")
+        res.mensajes.append(tr("Los dos extremos caen en el mismo nodo: la tubería no se creó."))
         return res
 
     esc = _Escritor(capa_nodos, capa_tramos)
@@ -1025,16 +1179,16 @@ def generar_tuberia(
 
     detalle = []
     if existente_ini is None:
-        detalle.append(f"se creó el nodo {n_ini} en el inicio")
+        detalle.append(tr("se creó el nodo {n_ini} en el inicio").format(n_ini=n_ini))
     if existente_fin is None:
-        detalle.append(f"se creó el nodo {n_fin} en el final")
+        detalle.append(tr("se creó el nodo {n_fin} en el final").format(n_fin=n_fin))
     res.mensajes.append(
         f"{cfg.tipo.value.capitalize()} {tid}: {n_ini} → {n_fin}, {largo:.1f} m"
         + (f" ({'; '.join(detalle)})" if detalle else "")
     )
     if cfg.tuberia is None:
         res.mensajes.append(
-            "Sin diámetro asignado: use «Predimensionar por velocidad» en la "
-            "pestaña Análisis para calcularlo con el caudal que le corresponde."
+            tr("Sin diámetro asignado: use «Predimensionar por velocidad» en la "
+            "pestaña Análisis para calcularlo con el caudal que le corresponde.")
         )
     return res

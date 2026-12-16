@@ -84,6 +84,23 @@ class TestSecciones(unittest.TestCase):
         self.assertIn("parada de la bomba P", html)
         self.assertIn("PVC C-10 110 mm", html)
 
+    def test_los_tramos_van_en_orden_natural(self):
+        """Visto en la memoria de un proyecto real: M1, M10, M11… M2."""
+        red = Red(parametros=ParametrosProyecto(nombre="Orden"))
+        red.parametros.incluir_perdidas_locales = False
+        red.add_nodo(Nodo("R", TipoNodo.RESERVORIO, 0, 0, 100.0, carga_fija=130.0))
+        anterior = "R"
+        for i in range(1, 12):
+            red.add_nodo(Nodo(f"N{i}", TipoNodo.HIDRANTE, 10 * i, 0, 100.0,
+                              demanda_m3s=0.001))
+            red.add_tramo(Tramo(f"M{i}", TipoTramo.MATRIZ, anterior, f"N{i}", 10.0,
+                                tuberia=PVC))
+            anterior = f"N{i}"
+        solver_mod.resolver(red)
+        html = mem.componer(mem.DatosMemoria(red=red))
+        posiciones = [html.index(f">M{i}<") for i in (1, 2, 9, 10, 11)]
+        self.assertEqual(posiciones, sorted(posiciones))
+
     def test_las_secciones_se_numeran_seguidas(self):
         red = red_bombeo()
         solver_mod.resolver(red)

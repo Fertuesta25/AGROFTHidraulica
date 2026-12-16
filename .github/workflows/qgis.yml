@@ -1,0 +1,41 @@
+# Pruebas del plugin en QGIS 4 (Qt 6) y en QGIS 3 (Qt 5), con las imágenes
+# oficiales de QGIS. Corre la batería con dobles y la autoprueba en QGIS real.
+#
+# Para usarlo, suba la carpeta del plugin a un repositorio de GitHub: el flujo
+# se lanza solo en cada cambio. No se ha podido correr desde el entorno donde
+# se desarrolla el plugin (no tiene acceso a esas imágenes); si una etiqueta de
+# imagen no existe, cámbiela por la de la versión que quiera probar.
+name: QGIS
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        imagen: ["qgis/qgis:latest", "qgis/qgis:release-3_44"]
+    container: ${{ matrix.imagen }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agroft_hidraulica
+      - name: Versiones
+        run: python3 -c "from qgis.core import Qgis; print(Qgis.QGIS_VERSION)"
+      - name: Autoprueba en QGIS real
+        run: xvfb-run -a python3 agroft_hidraulica/tests/qgis_real/comprobar_autoprueba.py
+      - name: Comprobaciones con QGIS real
+        run: |
+          for s in comprobar comprobar_sectores comprobar_salida comprobar_deshacer; do
+            xvfb-run -a python3 agroft_hidraulica/tests/qgis_real/$s.py
+          done
+      - name: Batería con dobles
+        # pensada para correr sin QGIS: con QGIS instalado puede mezclarse con
+        # el de verdad, así que aquí solo informa
+        continue-on-error: true
+        run: |
+          python3 -m pip install --break-system-packages pytest || python3 -m pip install pytest
+          cd agroft_hidraulica && python3 -m pytest tests -q -p no:cacheprovider

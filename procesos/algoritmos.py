@@ -161,7 +161,7 @@ class _Base(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterEnum(
             self.EMISOR, "Modelo de los emisores", options=nucleo.EMISORES, defaultValue=1))
         self.addParameter(QgsProcessingParameterEnum(
-            self.METODO, "Pérdida de carga", options=nucleo.METODOS, defaultValue=0))
+            self.METODO, "Pérdida de carga", options=nucleo.METODOS, defaultValue=1))
 
     def _capas(self, parameters, context):
         nodos = self.parameterAsVectorLayer(parameters, self.NODOS, context)
@@ -292,25 +292,45 @@ class Predimensionar(_Base):
     AYUDA = (
         "Asigna a cada tramo el menor diámetro del catálogo que no pasa de la "
         "velocidad máxima con su caudal de diseño. Devuelve una capa de tramos "
-        "nueva con material, clase, diámetro y costo."
+        "nueva con material, clase, diámetro y costo. Elija qué tuberías se "
+        "dimensionan: en goteo los laterales suelen ser manguera de 16 o 17 mm "
+        "elegida de antemano y se dejan como están; en aspersión conviene "
+        "dimensionarlos."
     )
     VMAX = "VMAX"
+    TUBERIAS = "TUBERIAS"
     SALIDA_TRAMOS = "SALIDA_TRAMOS"
     LAXA = True
 
     def _vmax(self, parameters, context) -> float:
         return self.parameterAsDouble(parameters, self.VMAX, context)
 
+    def _enteros(self, parameters, nombre, context, omision):
+        try:
+            valores = self.parameterAsEnums(parameters, nombre, context)
+        except AttributeError:
+            valores = parameters.get(nombre, omision)
+        if valores is None or valores == []:
+            return list(omision) if nombre not in parameters else []
+        return [int(v) for v in valores]
+
     def initAlgorithm(self, config=None):
         self._entradas_red()
         self.addParameter(QgsProcessingParameterNumber(
             self.VMAX, "Velocidad máxima (m/s)", _numero_decimal(), 1.8, False, 0.1, 5.0))
+        self.addParameter(QgsProcessingParameterEnum(
+            self.TUBERIAS, "Tuberías que se dimensionan",
+            options=[t for _c, t in nucleo.GRUPOS_PREDIMENSIONAR],
+            allowMultiple=True, defaultValue=[0, 1]))
         self.addParameter(QgsProcessingParameterFeatureSink(
             self.SALIDA_TRAMOS, "Tramos predimensionados"))
 
     def processAlgorithm(self, parameters, context, feedback):
         red, _nodos, tramos = self._preparado()
-        for aviso in nucleo.dimensionar(red):
+        elegidos = self._enteros(parameters, self.TUBERIAS, context, [0, 1])
+        grupos = [nucleo.GRUPOS_PREDIMENSIONAR[i][0] for i in elegidos
+                  if 0 <= i < len(nucleo.GRUPOS_PREDIMENSIONAR)]
+        for aviso in nucleo.dimensionar(red, grupos):
             feedback.pushInfo(aviso)
         return {
             self.SALIDA_TRAMOS: self._copiar(
@@ -381,7 +401,7 @@ class Metrado(_Base):
     ICONO = "metrado"
     AYUDA = (
         "Tuberías por material, clase y diámetro, emisores, válvulas, bombas y "
-        "accesorios estimados por topología, por sector (campo «subunidad») y "
+        "accesorios estimados por topología, por subunidad (campo «subunidad») y "
         "con costo. Se guarda en .xlsx o .csv. No necesita calcular la red."
     )
     DESPERDICIO = "DESPERDICIO"

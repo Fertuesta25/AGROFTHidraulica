@@ -15,6 +15,7 @@ from qgis.PyQt.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument, \
     QTextDocumentWriter
 
 from ..compat import buscar_enum
+from ..core.i18n import tr
 
 FORMATOS = {
     ".pdf": "PDF",
@@ -49,8 +50,8 @@ def a_pdf(html: str, ruta: str) -> None:
     retrato = buscar_enum(QPageLayout, "Portrait")
     milimetro = buscar_enum(QPageLayout, "Millimeter")
     pdf.setPageLayout(QPageLayout(a4, retrato, QMarginsF(18, 15, 15, 15), milimetro))
-    pdf.setTitle("Memoria de cálculo hidráulico")
-    pdf.setCreator("AGROFT Hidráulica")
+    pdf.setTitle(tr("Memoria de cálculo hidráulico"))
+    pdf.setCreator("AGROFT Riego")
     # el documento se pagina con el tamaño útil de la página, en puntos del
     # propio escritor; sin esto QTextDocument usa su ancho por defecto y la
     # tabla sale diminuta en una esquina de la hoja

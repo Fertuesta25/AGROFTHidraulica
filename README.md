@@ -1,4 +1,4 @@
-# AGROFT Hidráulica
+# AGROFT Riego
 
 Complemento de QGIS para el diseño hidráulico de redes de riego presurizado.
 Se dibuja la red sobre el mapa (laterales con sus emisores, portalaterales,
@@ -8,64 +8,92 @@ presiones y caudales en cada emisor, diámetros, altura dinámica total,
 verificaciones de la tubería, metrado y memoria de cálculo.
 
 Está pensado para riego por goteo, microaspersión y aspersión en fincas
-reales: miles de emisores, desnivel, sectores y turnos. Nació para el diseño
+reales: miles de emisores, desnivel, subunidades y turnos. Nació para el diseño
 de riego en palma aceitera en la Amazonía peruana, pero no depende del cultivo
 ni de la zona.
 
 | | |
 |---|---|
-| **Versión** | 0.22.0 (experimental) |
+| **Versión** | 0.88.0 (experimental) |
 | **QGIS** | 3.28 o posterior (PyQt5) y 4.x (PyQt6) |
 | **Motor hidráulico** | EPANET 2.3 vía `epyt`, `owa-epanet` o `wntr`; sin motor, solver interno para redes ramificadas |
 | **Licencia** | GPL v3 |
-| **Pruebas** | 1 409, que pasan igual con `epyt` que con `owa-epanet` |
+| **Pruebas** | 2 203, que pasan igual con `epyt` que con `owa-epanet` |
 
 ## Qué hace
 
 **Dibujo de la red**
 
 - Laterales con emisores cada cierta separación, recortados contra el lindero
-  del sector.
+  de la subunidad.
 - Portalaterales de uno o varios diámetros (telescópicos), con sus laterales a
-  uno o a los dos lados.
+  uno o a los dos lados, y uno o varios laterales por línea de cultivo.
 - Conducciones, bombas con su curva H-Q, los siete tipos de válvula de EPANET y
   tanques.
 - Dibujo a medida tecleando la distancia, como en un CAD, y autoensamblado de
   los extremos.
-- Edición de lo ya dibujado: cambiar los emisores de un sector, ajustar
+- Edición de lo ya dibujado: cambiar los emisores de una subunidad, ajustar
   longitudes, repetir, borrar, invertir, partir y unir tramos.
 - Todo se deshace con Ctrl+Z, un paso por acción aunque toque varias capas.
+- Los parámetros del diseño se guardan en el proyecto (.qgz) y vuelven al
+  abrirlo en cualquier computadora.
 
-**Diseño agronómico y sectores**
+**Diseño agronómico, fundo y subunidades**
 
 - ETo por Penman-Monteith, Hargreaves o a mano; Kl, lavado, dosis y turnos. El
   resultado alimenta el dibujo.
-- Sectorizar un lote con una rejilla alineada a una línea de referencia, con
+- Dividir el fundo en subunidades con una rejilla alineada a una línea de referencia, con
   calles y carretera.
-- Dibujar las líneas y plantas del cultivo, y devolver al diseño agronómico la
-  densidad contada.
-- Turnos de riego por sectores, con cronograma y cálculo turno a turno.
+- Subunidades dibujadas con enganche a otra capa (catastro, lotes de la plantación),
+  siguiendo el borde de la vecina y sin solapes; o copiados de otra capa, con su nombre y su
+  orden desde un campo o puestos solos (filas, serpentina, distancia a la
+  fuente), y turnos que pueden seguir ese orden.
+- Dibujar las líneas y plantas del cultivo, también al mismo tiempo que la
+  subunidad, y devolver al diseño agronómico la densidad contada.
+- Turnos de riego que agrupan subunidades (o el área que riega cada portalateral), con cronograma y cálculo turno a turno, en un
+  ciclo de varios días; si no cabe en el tiempo, dice con qué caudal cabría.
 
 **Cálculo y dimensionamiento**
 
 - Emisores con caudal fijo o dependientes de la presión (q = k·H^x),
-  autocompensantes incluidos.
-- Modelos de demanda DDA y PDA de EPANET, y comparación entre los dos por
-  sector.
-- Dimensionamiento por velocidad máxima, por la regla del 20 % de variación de
-  presión, por diámetro económico y con reducción telescópica.
+  autocompensantes incluidos, o con la curva presión-caudal del fabricante.
+- Lateral equivalente para fincas grandes: un tramo por lateral con el factor
+  de Christiansen, sin perder la presión mínima del lateral.
+- Modelos de demanda DDA y PDA de EPANET, con la presión mínima de cada
+  emisor aunque la red mezcle varios, y comparación entre los dos por subunidad.
+- Dimensionamiento por velocidad máxima (eligiendo conducción, portalaterales
+  o laterales), por la regla del 20 % de variación de
+  presión repartida entre lateral y portalateral, por diámetro económico y con
+  reducción telescópica.
+- Costos y energía: inversión, energía de bombeo, costo anual equivalente y el
+  diámetro económico de cada tramo de la conducción, contando la energía solo
+  donde la paga la bomba.
 - Catálogos de tubería PVC (NTP-ISO 4422) y PE 80 / PE 100 (NTP-ISO 4427).
-- Altura dinámica total desglosada, punto de funcionamiento de la bomba, NPSH
-  y un catálogo de 63 electrobombas Pedrollo serie F.
+- Altura dinámica total desglosada, del turno más exigente si se riega por
+  turnos; punto de funcionamiento, NPSH y selección de bomba entre las 63
+  electrobombas Pedrollo serie F y las 406 curvas Hidrostal ISO 2858 de eje
+  libre del catálogo, organizadas por marca, y la línea de succión con el
+  NPSH comprobado en el punto de funcionamiento de cada turno.
+- Cabezal de riego equipo a equipo: pérdida limpio a su caudal, lo que se
+  ensucia hasta el lavado y el fertirriego por venturi o bomba inyectora.
 
 **Verificaciones**
 
+- Ventosas y purgas sobre el perfil de la conducción, en una capa y en el
+  metrado, con los criterios en los parámetros del proyecto.
+- Lavado de laterales a 0.3 m/s: presión de entrada necesaria y en cuántos
+  grupos lavar.
+- Reguladoras de presión a la entrada de las subunidades con presión de más,
+  con consigna y diámetro, y la red calculada con ellas.
 - Presión nominal de cada tubería en marcha y con la red parada y la bomba en
   cierre.
 - Golpe de ariete por parada de bomba y cierre de válvula (Korteweg,
   Joukowsky, Michaud y Mendiluce).
 - Estado de cada emisor frente a su banda de presión, en el mapa.
 - Uniformidad de emisión de Keller y Karmeli.
+- Cada subunidad contra la tolerancia de caudal: variación de presión del
+  lateral y del portalateral contra su parte, variación de caudal real,
+  presión de entrada que necesita y largo máximo del lateral.
 - Revisión de la red antes de calcular, con cada problema localizado en el
   mapa.
 
@@ -74,8 +102,11 @@ ni de la zona.
 - Grupo de capas de resultados: presión, velocidad, gradiente, caudal, estado
   de los emisores y sentido del flujo, con etiquetas.
 - Perfil longitudinal con terreno y línea piezométrica.
-- Metrado de materiales en Excel o CSV, por sector y con costo.
+- Metrado de materiales en Excel o CSV, por subunidad y con costo.
 - Memoria de cálculo en PDF u ODT (se abre en Word).
+- Plano del proyecto como composición de impresión de QGIS: planta a escala,
+  leyenda, cuadro de tuberías, norte, escala gráfica, cajetín, perfil y los
+  cuadros de diseño agronómico, programación de riego y diseño hidráulico.
 - Exportación a `.inp` de EPANET.
 - Cinco algoritmos en la caja de Procesos, para lotes y el modelador.
 
@@ -87,7 +118,7 @@ ni de la zona.
    de ZIP*. Si descarga el repositorio desde GitHub con *Download ZIP*, la
    carpeta que sale lleva el nombre de la rama: renómbrela a
    `agroft_hidraulica` antes de copiarla.
-2. Reinicie QGIS y active **AGROFT Hidráulica** en el administrador de
+2. Reinicie QGIS y active **AGROFT Riego** en el administrador de
    complementos.
 3. Instale el motor EPANET (recomendado). En Windows, abra el *OSGeo4W Shell*
    del grupo de QGIS en el menú de inicio y ejecute:
@@ -105,20 +136,26 @@ hacer si algo no carga están en [Instalación y requisitos](docs/instalacion.md
 
 ## Uso rápido
 
+La barra va por familias y el panel **Diseño** enseña las opciones de la
+herramienta activa; sin herramienta, dice cómo va el proyecto y cuál es el
+siguiente paso.
+
 1. **Proyecto → Crear capas del proyecto.** Genera un GeoPackage con los
-   nodos, los tramos y los sectores de riego.
+   nodos, los tramos y las subunidades de riego.
 2. **Cargue el modelo de elevación** y elíjalo en el panel: las cotas se toman
-   solas al dibujar.
-3. **Dibuje el sector** (el lindero de la parcela) y, dentro, **el
+   solas al dibujar. Revise **Proyecto → Parámetros del proyecto**.
+3. **Dibuje la subunidad** (el lindero de lo que riega una válvula) y, dentro, **el
    portalateral**: el plugin coloca los laterales y sus emisores con la
    separación y el emisor que haya elegido en el panel.
-4. **Ponga el origen del agua** (un reservorio o una bomba con su curva) y
-   **únalo a la red** con una tubería de conducción.
-5. **Análisis → Verificar red** para ver qué falta, **Predimensionar** para
+4. **Ponga el origen del agua** desde **Elementos** (un reservorio o una bomba
+   con su curva) y **únalo a la red** con una tubería de conducción.
+5. **Calcular → Verificar red** para ver qué falta, **Predimensionar** para
    asignar diámetros y **Calcular con EPANET**. Los resultados aparecen en el
-   grupo «Resultados» y en el resumen del panel.
-6. Cierre con **Calcular ADT**, **Presión nominal y golpe de ariete**,
-   **Metrado** y **Memoria de cálculo**.
+   grupo «Resultados» del mapa y en el panel Resultados, con tablas de
+   emisores y tramos que se ordenan, se filtran y llevan al elemento.
+6. Cierre con **Calcular → Calcular ADT** (con turnos, la del más exigente, y
+   las bombas del catálogo que cumplen) y, en **Análisis**, **Presión nominal y
+   golpe de ariete**, **Metrado** y **Memoria de cálculo**.
 
 La guía completa, paso a paso y con cada herramienta, está en
 [Guía de uso](docs/uso.md).
@@ -130,9 +167,9 @@ La guía completa, paso a paso y con cada herramienta, está en
 | [Instalación y requisitos](docs/instalacion.md) | Motor EPANET, requisitos del proyecto, compatibilidad, diagnóstico |
 | [Guía de uso](docs/uso.md) | Barra de herramientas, flujo de trabajo, dibujo, edición, deshacer, resultados |
 | [Diseño agronómico](docs/agronomia.md) | ETo, Kl, lavado, dosis, turnos y el paso al dibujo |
-| [Sectores, siembra y turnos](docs/sectores-y-turnos.md) | Sectores de riego, sectorizar un lote, marco de plantación, turnos |
+| [Fundo, subunidades y turnos](docs/sectores-y-turnos.md) | El fundo y las subunidades de riego, dividir el fundo, marco de plantación, turnos |
 | [Modelo hidráulico](docs/hidraulica.md) | Catálogos, válvulas y tanques, emisores, DDA y PDA, criterios de dimensionamiento |
-| [Bombas](docs/bombas.md) | Curvas, ficha técnica, NPSH y catálogo Pedrollo |
+| [Bombas](docs/bombas.md) | Curvas, ficha técnica, NPSH y catálogos Pedrollo e Hidrostal |
 | [Verificaciones del diseño](docs/verificaciones.md) | Presión nominal, golpe de ariete, estado de los emisores, uniformidad, DDA contra PDA |
 | [Metrado y memoria de cálculo](docs/informes.md) | Qué se mide, qué se estima y qué lleva la memoria |
 | [Algoritmos de Procesos](docs/procesos.md) | Uso por lotes, en el modelador y desde la consola |
@@ -141,10 +178,11 @@ La guía completa, paso a paso y con cada herramienta, está en
 
 ## Estado del proyecto
 
-El plugin es **experimental**. El núcleo de cálculo está cubierto por 1 409
-pruebas, varias contrastadas contra EPANET real y contra `refet` y `pyet` para
-la evapotranspiración, y se ha usado en QGIS 4.2 sobre Windows con redes de más
-de mil nodos. Aun así, la interfaz necesita más uso dentro de QGIS, y los
+El plugin es **experimental**. El núcleo de cálculo está cubierto por más de
+2 400 pruebas, varias contrastadas contra EPANET real y contra `refet` y `pyet`
+para la evapotranspiración, y se ha usado en QGIS 4.2 y 4.4 sobre Windows con
+redes de más de mil nodos (la autoprueba pasa entera en QGIS 4.4.0 con Qt
+6.11, Python 3.12 y epyt 2.3.5.4). Aun así, la interfaz necesita más uso dentro de QGIS, y los
 resultados de un diseño real deben revisarse con criterio de ingeniero antes
 de firmarlo.
 
@@ -160,10 +198,7 @@ Dos advertencias prácticas:
 
 ## Hoja de ruta
 
-- Presión requerida por subunidad en PDA, en lugar de una sola para toda la red.
-- Curva q-H del fabricante para los emisores autocompensantes.
-- Que el caudal del turno más exigente pase solo al cálculo de la ADT y a la
-  selección de bomba.
+- Catálogo de emisores editable: ecuación q = k·H^x escrita como en la ficha, en sus unidades, y curva q-H del fabricante.
 - Simulación en período extendido, para sacarle partido real a los tanques.
 - PSV, FCV y GPV en el solver interno (hoy se calculan abiertas y se avisa).
 - Traducción de la interfaz.
@@ -183,7 +218,7 @@ Qué cubre cada uno está en [Desarrollo](docs/desarrollo.md#pruebas).
 
 ## Licencia
 
-AGROFT Hidráulica es software libre: puede redistribuirlo y modificarlo bajo
+AGROFT Riego es software libre: puede redistribuirlo y modificarlo bajo
 los términos de la **Licencia Pública General de GNU, versión 3** o posterior,
 tal como la publica la Free Software Foundation. Se distribuye con la
 esperanza de que sea útil, pero **sin ninguna garantía**. El texto completo

@@ -7,6 +7,7 @@ import functools
 from qgis.PyQt.QtWidgets import QMessageBox
 
 from ..gis import deshacer as deshacer_mod
+from ..core.i18n import tr
 
 
 def _confirmar(padre, titulo: str, texto: str) -> bool:
@@ -27,7 +28,7 @@ def paso_deshacible(titulo: str):
     def decorador(metodo):
         @functools.wraps(metodo)
         def envuelto(self, *args, **kwargs):
-            with deshacer_mod.paso(titulo, getattr(self, "_enlace_deshacer", None)):
+            with deshacer_mod.paso(tr(titulo), getattr(self, "_enlace_deshacer", None)):
                 return metodo(self, *args, **kwargs)
 
         return envuelto
@@ -37,12 +38,11 @@ def paso_deshacible(titulo: str):
 
 def _tabla_telescopica(informe) -> str:
     filas = [
-        "<h3>Portalateral telescópico</h3>",
-        f"<p>hf = {informe.hf_total:.2f} m + desnivel {informe.dz_total:.2f} m = "
-        f"<b>{informe.dh_total:.2f} m</b> de {informe.dh_admisible:.2f} m admisibles</p>",
+        tr("<h3>Portalateral telescópico</h3>"),
+        tr("<p>hf = {informe_hf_total:.2f} m + desnivel {informe_dz_total:.2f} m = <b>{informe_dh_total:.2f} m</b> de {informe_dh_admisib:.2f} m admisibles</p>").format(informe_hf_total=informe.hf_total, informe_dz_total=informe.dz_total, informe_dh_total=informe.dh_total, informe_dh_admisib=informe.dh_admisible),
         "<table border='1' cellspacing='0' cellpadding='3'>",
-        "<tr><th>Tramo</th><th>L (m)</th><th>Q (L/s)</th><th>Diámetro</th>"
-        "<th>v (m/s)</th><th>hf (m)</th><th>hf acum.</th></tr>",
+        tr("<tr><th>Tramo</th><th>L (m)</th><th>Q (L/s)</th><th>Diámetro</th>"
+        "<th>v (m/s)</th><th>hf (m)</th><th>hf acum.</th></tr>"),
     ]
     for f in informe.tabla():
         filas.append(
@@ -52,6 +52,6 @@ def _tabla_telescopica(informe) -> str:
         )
     filas.append("</table>")
     if informe.costo:
-        filas.append(f"<p>Costo de tubería: <b>{informe.costo:,.2f}</b></p>")
+        filas.append(tr("<p>Costo de tubería: <b>{informe_costo:,.2f}</b></p>").format(informe_costo=informe.costo))
     return "".join(filas)
 

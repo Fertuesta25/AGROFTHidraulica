@@ -25,6 +25,8 @@ usuario puede seguir retocándolo desde Propiedades de la capa.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 from dataclasses import dataclass, field
 from typing import Dict, List, Sequence, Tuple
 
@@ -75,7 +77,7 @@ ALIAS_NODOS: Dict[str, str] = {
     "id": "Identificador",
     "tipo": "Tipo de nodo",
     "etiqueta": "Descripción",
-    "subunidad": "Subunidad / sector",
+    "subunidad": "Subunidad",
     "cota": "Cota del terreno",
     "emisor": "Modelo de emisor",
     "q_nom_lh": "Caudal nominal",
@@ -92,13 +94,14 @@ ALIAS_NODOS: Dict[str, str] = {
     "q_emit_lh": "Caudal emitido",
     "q_pct": "Caudal sobre el nominal",
     "estado_em": "Estado del emisor",
+    "n_emis": "Emisores en el nodo",
 }
 
 ALIAS_TRAMOS: Dict[str, str] = {
     "id": "Identificador",
     "tipo": "Tipo de tramo",
     "etiqueta": "Descripción",
-    "subunidad": "Subunidad / sector",
+    "subunidad": "Subunidad",
     "nodo_ini": "Nodo inicial",
     "nodo_fin": "Nodo final",
     "longitud": "Longitud",
@@ -118,6 +121,7 @@ ALIAS_TRAMOS: Dict[str, str] = {
     "curva": "Curva H-Q (Q,H en L/s y m)",
     "vel_bomba": "Velocidad de giro",
     "efic_bomba": "Eficiencia",
+    "f_salidas": "Factor de Christiansen",
     "q_ls": "Caudal calculado",
     "v_ms": "Velocidad calculada",
     "hf_m": "Pérdida de carga total",
@@ -128,12 +132,14 @@ ALIAS_TRAMOS: Dict[str, str] = {
 
 ALIAS_SECTORES: Dict[str, str] = {
     "id": "Identificador",
-    "nombre": "Nombre del sector",
+    "nombre": "Nombre de la subunidad",
     "cultivo": "Cultivo",
     "turno": "Turno de riego",
     "area_ha": "Superficie",
     "retiro_m": "Retiro del borde",
     "notas": "Notas",
+    "orden": "Orden",
+    "lote": "Fundo",
 }
 
 # campo -> (sufijo, decimales, mínimo, máximo)
@@ -168,12 +174,27 @@ RANGOS_TRAMOS = {
     "diam_val": ("mm", 2, 0.0, 5000.0),
     "vel_bomba": ("", 3, 0.0, 2.0),
     "efic_bomba": ("", 3, 0.0, 1.0),
+    "f_salidas": ("", 5, 0.0, 1.0),
     "q_ls": ("L/s", 4, -1e6, 1e6),
     "v_ms": ("m/s", 3, -100.0, 100.0),
     "hf_m": ("m", 4, -1e4, 1e4),
     "hf_c_m": ("m", 4, -1e4, 1e4),
     "hf_l_m": ("m", 4, -1e4, 1e4),
     "j_mkm": ("m/km", 3, -1e6, 1e6),
+}
+
+ALIAS_LOTES: Dict[str, str] = {
+    "id": "Identificador",
+    "nombre": "Nombre del fundo",
+    "propietario": "Propietario",
+    "cultivo": "Cultivo",
+    "area_ha": "Superficie",
+    "notas": "Notas",
+    "orden": "Orden",
+}
+
+RANGOS_LOTES = {
+    "area_ha": ("ha", 4, 0.0, 1e7),
 }
 
 RANGOS_SECTORES = {
@@ -270,7 +291,7 @@ PESTANAS_NODOS = [
                 tipo="grupo",
                 visible=ES_EMISOR,
                 campos=["emisor"],
-                hijos=[Contenedor(tipo="fila", campos=["q_nom_lh", "p_req"])],
+                hijos=[Contenedor(tipo="fila", campos=["q_nom_lh", "p_req", "n_emis"])],
             ),
             Contenedor(tipo="fila", campos=["demanda_ls"]),
         ],
@@ -306,7 +327,7 @@ PESTANAS_TRAMOS = [
         hijos=[
             Contenedor(tipo="fila", campos=["material", "clase", "nominal"]),
             Contenedor(tipo="fila", campos=["di_mm", "c_hw", "rug_mm"]),
-            Contenedor(tipo="fila", campos=["costo_m"]),
+            Contenedor(tipo="fila", campos=["costo_m", "f_salidas"]),
         ],
     ),
     Contenedor(
@@ -333,11 +354,23 @@ PESTANAS_TRAMOS = [
 
 PESTANAS_SECTORES = [
     Contenedor(
-        "Sector",
-        campos=["id", "nombre"],
+        "Subunidad",
+        campos=["id", "nombre", "orden", "lote"],
         hijos=[
             Contenedor(tipo="fila", campos=["cultivo", "turno"]),
             Contenedor(tipo="fila", campos=["area_ha", "retiro_m"]),
+        ],
+    ),
+    Contenedor("Notas", campos=["notas"]),
+]
+
+PESTANAS_LOTES = [
+    Contenedor(
+        "Fundo",
+        campos=["id", "nombre", "orden"],
+        hijos=[
+            Contenedor(tipo="fila", campos=["propietario", "cultivo"]),
+            Contenedor(tipo="fila", campos=["area_ha"]),
         ],
     ),
     Contenedor("Notas", campos=["notas"]),
@@ -347,12 +380,14 @@ SOLO_LECTURA = {
     "nodos": ("presion", "carga", "q_emit_lh", "q_pct", "estado_em"),
     "tramos": ("q_ls", "v_ms", "hf_m", "hf_c_m", "hf_l_m", "j_mkm"),
     "sectores": ("area_ha",),
+    "lotes": ("area_ha",),
 }
 
 ESQUEMA = {
     "nodos": (ALIAS_NODOS, RANGOS_NODOS, PESTANAS_NODOS),
     "tramos": (ALIAS_TRAMOS, RANGOS_TRAMOS, PESTANAS_TRAMOS),
     "sectores": (ALIAS_SECTORES, RANGOS_SECTORES, PESTANAS_SECTORES),
+    "lotes": (ALIAS_LOTES, RANGOS_LOTES, PESTANAS_LOTES),
 }
 
 
@@ -447,6 +482,7 @@ def _visibilidad(contenedor, expresion: str) -> bool:
         )
         return True
     except Exception:  # noqa: BLE001
+        silenciado()
         return False
 
 

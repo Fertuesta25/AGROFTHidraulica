@@ -75,6 +75,37 @@ class TestPresionNominal(unittest.TestCase):
 
 
 class TestLaRedParada(unittest.TestCase):
+    def _con_alivio(self, consigna: float, al_deposito: bool = True) -> Red:
+        """La red con bomba y una sostenedora a la salida de la bomba que desagua
+        al pozo (válvula de alivio)."""
+        red = red_con_bomba(h_diseno=45.0, cota_baja=70.0)
+        red.add_nodo(Nodo("ALV", TipoNodo.UNION, 3, 0, 100.0))
+        v = Tramo("V", TipoTramo.VALVULA, "B", "ALV", 1.0, valvula=TipoValvula.PSV)
+        v.consigna = consigna
+        red.add_tramo(v)
+        if al_deposito:
+            red.add_nodo(Nodo("D", TipoNodo.RESERVORIO, 4, 0, 89.0, carga_fija=90.0))
+            red.add_tramo(Tramo("DESC", TipoTramo.MATRIZ, "ALV", "D", 1.0, tuberia=tubo(10)))
+        return red
+
+    def test_la_valvula_de_alivio_limita_la_red_parada(self):
+        # cierre: 90 + 1.33·45 = 149.85 en B (cota 100) -> 49.85 m; tarada a 40 m
+        p = pres.presiones_estaticas(self._con_alivio(40.0))
+        self.assertAlmostEqual(p["B"], 40.0, places=6)
+        # aguas abajo baja con el desnivel: H a cota 70 -> 40 + 30
+        self.assertAlmostEqual(p["H"], 70.0, places=6)
+        # la descarga va al nivel del depósito, no a la carga de la bomba
+        self.assertAlmostEqual(p["ALV"], 90.0 - 100.0, places=6)
+
+    def test_tarada_por_encima_del_cierre_no_cambia_nada(self):
+        p = pres.presiones_estaticas(self._con_alivio(80.0))
+        self.assertAlmostEqual(p["H"], 90.0 + 1.33 * 45.0 - 70.0, places=6)
+
+    def test_una_sostenedora_en_linea_no_es_alivio(self):
+        """Sin depósito al que desaguar, una PSV con caudal cero no limita nada."""
+        p = pres.presiones_estaticas(self._con_alivio(40.0, al_deposito=False))
+        self.assertAlmostEqual(p["H"], 90.0 + 1.33 * 45.0 - 70.0, places=6)
+
 
     def test_por_gravedad_la_estatica_es_el_desnivel(self):
         p = pres.presiones_estaticas(red_por_gravedad(cota_baja=40.0))
@@ -180,3 +211,48 @@ class TestVerificacion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestClaseDesdeLaCapa(unittest.TestCase):
+    """La capa no guarda la PN ni el diámetro exterior: salen del catálogo."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        sys.path.insert(0, os.path.dirname(RAIZ))
+        import dobles_qgis
+
+        dobles_qgis.instalar()
+
+    def feature(self, material, clase, nominal, di):
+        import dobles_qgis
+
+        f = dobles_qgis.Feature(dobles_qgis.Capa(dobles_qgis.CAMPOS_TRAMOS).fields())
+        f["material"], f["clase"], f["nominal"], f["di_mm"] = material, clase, nominal, di
+        f["c_hw"], f["rug_mm"] = 150.0, 0.0015
+        return f
+
+    def test_pe80_pn8_con_el_texto_relleno_del_formulario(self):
+        from agroft_hidraulica.gis import constructor
+
+        for clase, nominal in (("PN 8", "50 mm"), ("PN 08.0", "050 mm")):
+            with self.subTest(clase=clase):
+                t = constructor._tuberia_de_feature(self.feature("PE 80", clase, nominal, 44.0))
+                self.assertEqual(t.pn_bar, 8.0)
+                self.assertEqual(t.de_mm, 50.0)
+                self.assertEqual(t.di_mm, 44.0)
+
+    def test_fuera_del_catalogo_la_pn_sale_del_texto(self):
+        from agroft_hidraulica.gis import constructor
+
+        t = constructor._tuberia_de_feature(self.feature("HDPE raro", "PN 10", "2 pulg", 50.0))
+        self.assertEqual(t.pn_bar, 10.0)
+        self.assertEqual(constructor.pn_de_la_clase("C-7.5"), 7.5)
+        self.assertEqual(constructor.pn_de_la_clase(""), 0.0)
+
+    def test_la_verificacion_y_el_ariete_la_ven(self):
+        from agroft_hidraulica.core import ariete
+        from agroft_hidraulica.gis import constructor
+
+        t = constructor._tuberia_de_feature(self.feature("PE 80", "PN 8", "50 mm", 44.0))
+        self.assertIsNotNone(ariete.celeridad(t))

@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field, replace
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 Punto = Tuple[float, float]          # (caudal m3/s, altura m)
 
@@ -39,6 +39,8 @@ PASO_MONOTONO = 0.001
 # una sola gravedad para todo el plugin: si la potencia de la bomba usara 9.81 y
 # la pérdida de carga 9.80665, dos cálculos del mismo proyecto no cuadrarían
 from .hidraulica import G, RHO   # noqa: F401
+from .i18n import tr
+from .i18n import tr
 
 
 # ---------------------------------------------------------------------------
@@ -119,10 +121,25 @@ class CurvaBomba:
     #: de dónde salió. Vacío = la tecleó el usuario; si no, el catálogo de
     #: fábrica que la trae, y entonces no se guarda en el archivo del usuario.
     fuente: str = ""
+    #: motobomba: la mueve un motor de combustión («gasolina», «diésel»); vacío
+    #: en una electrobomba. Su giro se regula con el acelerador, así que la
+    #: curva vale para cualquier velocidad relativa hasta 1 (las rpm de la ficha).
+    combustible: str = ""
+    #: rpm a las que está medida la curva (las de la ficha), 0 si no se sabe
+    rpm: float = 0.0
+    #: consumo de combustible a plena carga, L/h, si la ficha lo trae
+    consumo_lh: float = 0.0
+    #: fabricante («Hidrostal», «Pedrollo»…). Vacío = se deduce (`marca_de`).
+    marca: str = ""
 
     @property
     def de_fabrica(self) -> bool:
         return bool(self.fuente)
+
+    @property
+    def regulable(self) -> bool:
+        """Se le puede bajar el giro sin variador: una motobomba, con el acelerador."""
+        return bool(self.combustible)
 
     # ---- construcción ------------------------------------------------
 
@@ -363,43 +380,40 @@ class CurvaBomba:
         """
         pts = self.ordenada()
         if not pts:
-            return ["La curva de la bomba no tiene ningún punto."]
+            return [tr("La curva de la bomba no tiene ningún punto.")]
         if len(pts) == 1:
             q, h = pts[0]
             if q <= 0 or h <= 0:
-                return ["El punto de diseño necesita caudal y altura positivos."]
+                return [tr("El punto de diseño necesita caudal y altura positivos.")]
             return []
         problemas: List[str] = []
         bajando = False
         for (qa, ha), (qb, hb) in zip(pts, pts[1:]):
             if qb <= qa:
                 problemas.append(
-                    f"Hay dos puntos con el mismo caudal ({qa * 1000:.2f} L/s)."
+                    tr("Hay dos puntos con el mismo caudal ({qa_1000:.2f} L/s).").format(qa_1000=qa * 1000)
                 )
                 continue
             if hb < ha:
                 bajando = True
             elif hb > ha and bajando:
                 problemas.append(
-                    f"La altura vuelve a subir después de haber bajado: "
-                    f"{qa * 1000:.2f} L/s → {ha:.2f} m y {qb * 1000:.2f} L/s → "
-                    f"{hb:.2f} m. Revise ese punto: una curva de bomba baja de "
-                    "forma sostenida a partir de su máximo."
+                    tr("La altura vuelve a subir después de haber bajado: {qa_1000:.2f} L/s → {ha:.2f} m y {qb_1000:.2f} L/s → {hb:.2f} m. Revise ese punto: una curva de bomba baja de forma sostenida a partir de su máximo.").format(qa_1000=qa * 1000, ha=ha, qb_1000=qb * 1000, hb=hb)
                 )
         # tolerar la subida inicial no puede llegar a tolerar una curva que solo
         # sube: eso no es una bomba, y con la regla «sube y luego baja» a secas
         # pasaría, porque la bajada nunca llega
         if not bajando and not problemas:
             problemas.append(
-                "La altura no baja en ningún tramo. Una curva de bomba tiene que "
+                tr("La altura no baja en ningún tramo. Una curva de bomba tiene que "
                 "ser decreciente a partir de su máximo: revise si están "
-                "intercambiadas las columnas de caudal y de altura."
+                "intercambiadas las columnas de caudal y de altura.")
             )
         if len(pts) == 3 and self.coeficientes() is None and not problemas:
             problemas.append(
-                "Con tres puntos EPANET ajusta H = h0 - b·Q^c y estos no lo "
+                tr("Con tres puntos EPANET ajusta H = h0 - b·Q^c y estos no lo "
                 "permiten: el primero debe ser el de cierre (caudal 0) y la "
-                "curva debe caer de forma sostenida."
+                "curva debe caer de forma sostenida.")
             )
         return problemas
 
@@ -410,11 +424,7 @@ class CurvaBomba:
         salida: List[str] = []
         if planos:
             salida.append(
-                f"La curva tiene {planos} tramo(s) con la misma altura, cosa "
-                "normal en una tabla de catálogo redondeada. EPANET no admite "
-                "curvas planas, así que al escribir el INP se bajan esos puntos "
-                f"{PASO_MONOTONO * 1000:.0f} mm, muy por debajo de la tolerancia "
-                "de la propia curva."
+                tr("La curva tiene {planos} tramo(s) con la misma altura, cosa normal en una tabla de catálogo redondeada. EPANET no admite curvas planas, así que al escribir el INP se bajan esos puntos {paso_monotono_1000:.0f} mm, muy por debajo de la tolerancia de la propia curva.").format(planos=planos, paso_monotono_1000=PASO_MONOTONO * 1000)
             )
         return salida
 
@@ -475,6 +485,14 @@ class CurvaBomba:
             d["rendimiento_max_pct"] = self.rendimiento_max * 100.0
         if self.fuente:
             d["fuente"] = self.fuente
+        if self.combustible:
+            d["combustible"] = self.combustible
+        if self.rpm:
+            d["rpm"] = self.rpm
+        if self.consumo_lh:
+            d["consumo_lh"] = self.consumo_lh
+        if self.marca:
+            d["marca"] = self.marca
         return d
 
     @staticmethod
@@ -496,6 +514,10 @@ class CurvaBomba:
             potencia_kw=float(d.get("potencia_kw", 0.0) or 0.0),
             rendimiento_max=float(d.get("rendimiento_max_pct", 0.0) or 0.0) / 100.0,
             fuente=str(d.get("fuente", "")),
+            combustible=str(d.get("combustible", "")),
+            rpm=float(d.get("rpm", 0.0) or 0.0),
+            consumo_lh=float(d.get("consumo_lh", 0.0) or 0.0),
+            marca=str(d.get("marca", "") or ""),
         )
 
 
@@ -594,10 +616,10 @@ def punto_de_funcionamiento(
         eficiencia=eficiencia,
     )
     if curva.vacia:
-        res.mensajes.append("No hay curva de bomba definida.")
+        res.mensajes.append(tr("No hay curva de bomba definida."))
         return res
     if q_diseno_m3s <= 0:
-        res.mensajes.append("Sin caudal de diseño no se puede trazar la curva del sistema.")
+        res.mensajes.append(tr("Sin caudal de diseño no se puede trazar la curva del sistema."))
         return res
 
     k = k_sistema(adt, h_estatica, q_diseno_m3s)
@@ -609,17 +631,15 @@ def punto_de_funcionamiento(
 
     if diferencia(0.0) <= 0:
         res.mensajes.append(
-            f"La bomba no arranca contra este sistema: a caudal cero da "
-            f"{curva.carga(0.0, velocidad):.1f} m y el sistema le exige "
-            f"{h_estatica:.1f} m solo de altura estática."
+            tr("La bomba no arranca contra este sistema: a caudal cero da {curva_carga_0_0_ve:.1f} m y el sistema le exige {h_estatica:.1f} m solo de altura estática.").format(curva_carga_0_0_ve=curva.carga(0.0, velocidad), h_estatica=h_estatica)
         )
         return res
 
     alto = max(curva.q_max() * velocidad, q_diseno_m3s) * 2.0 + 1e-6
     if diferencia(alto) > 0:
         res.mensajes.append(
-            "La curva de la bomba no llega a cortar a la del sistema en el rango "
-            "explorado: revise los puntos de la curva."
+            tr("La curva de la bomba no llega a cortar a la del sistema en el rango "
+            "explorado: revise los puntos de la curva.")
         )
         return res
 
@@ -640,18 +660,11 @@ def punto_de_funcionamiento(
     desvio = res.desvio_caudal
     if desvio > 0.10:
         res.mensajes.append(
-            f"La bomba queda holgada: daría {res.caudal_ls:.2f} L/s, un "
-            f"{100 * desvio:.0f} % más que el caudal de diseño "
-            f"({q_diseno_m3s * 1000:.2f} L/s). Trabajará a la derecha de su punto "
-            "óptimo, con más consumo y más riesgo de cavitación; considere una "
-            "bomba menor, recortar el impulsor o regular con válvula o variador."
+            tr("La bomba queda holgada: daría {res_caudal_ls:.2f} L/s, un {x100_desvio:.0f} % más que el caudal de diseño ({q_diseno_m3s_1000:.2f} L/s). Trabajará a la derecha de su punto óptimo, con más consumo y más riesgo de cavitación; considere una bomba menor, recortar el impulsor o regular con válvula o variador.").format(res_caudal_ls=res.caudal_ls, x100_desvio=100 * desvio, q_diseno_m3s_1000=q_diseno_m3s * 1000)
         )
     elif desvio < -0.10:
         res.mensajes.append(
-            f"La bomba se queda corta: daría {res.caudal_ls:.2f} L/s frente a los "
-            f"{q_diseno_m3s * 1000:.2f} L/s de diseño ({100 * desvio:.0f} %). "
-            "El riego tardaría más de lo previsto y los emisores más lejanos "
-            "podrían no alcanzar su presión."
+            tr("La bomba se queda corta: daría {res_caudal_ls:.2f} L/s frente a los {q_diseno_m3s_1000:.2f} L/s de diseño ({x100_desvio:.0f} %). El riego tardaría más de lo previsto y los emisores más lejanos podrían no alcanzar su presión.").format(res_caudal_ls=res.caudal_ls, q_diseno_m3s_1000=q_diseno_m3s * 1000, x100_desvio=100 * desvio)
         )
     return res
 
@@ -701,12 +714,7 @@ def motor_suficiente(
     if minima <= 0 or minima <= curva.potencia_kw * (1.0 + margen):
         return None
     return (
-        f"El punto de trabajo ({q_m3s * 1000:.2f} L/s y {h_m:.2f} m) pide al "
-        f"menos {minima:.2f} kW al eje —y eso suponiendo que la bomba trabaje "
-        f"en su mejor rendimiento, el {curva.rendimiento_max * 100:g} %— "
-        f"pero «{curva.nombre or 'la bomba'}» monta un motor de "
-        f"{curva.potencia_kw:g} kW. Ese punto está fuera de la bomba: elija un "
-        "modelo mayor o baje la altura."
+        tr("El punto de trabajo ({q_m3s_1000:.2f} L/s y {h_m:.2f} m) pide al menos {minima:.2f} kW al eje —y eso suponiendo que la bomba trabaje en su mejor rendimiento, el {curva_rendimiento:g} %— pero «{curva_nombre_or_la}» monta un motor de {curva_potencia_kw:g} kW. Ese punto está fuera de la bomba: elija un modelo mayor o baje la altura.").format(q_m3s_1000=q_m3s * 1000, h_m=h_m, minima=minima, curva_rendimiento=curva.rendimiento_max * 100, curva_nombre_or_la=curva.nombre or 'la bomba', curva_potencia_kw=curva.potencia_kw)
     )
 
 
@@ -770,3 +778,420 @@ def grafico_ascii(
     if sistema is not None:
         lineas.append(" " * 10 + "*  bomba      .  sistema")
     return "\n".join(lineas)
+
+
+# ---------------------------------------------------------------------------
+# Selección de bomba de un catálogo
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Sistema:
+    """Una curva resistente: la de un turno, o la de la red entera."""
+
+    etiqueta: str
+    adt_m: float
+    caudal_m3s: float
+    h_estatica_m: float
+
+
+@dataclass
+class Candidata:
+    curva: CurvaBomba
+    puntos: List[Tuple[str, PuntoFuncionamiento]]
+    #: giro relativo al que conviene trabajarla: 1 en una electrobomba; en una
+    #: motobomba, lo que hay que bajar el acelerador para no regar de más
+    velocidad: float = 1.0
+
+    @property
+    def rpm(self) -> float:
+        return self.curva.rpm * self.velocidad if self.curva.rpm else 0.0
+
+    @property
+    def peor_desvio(self) -> float:
+        """El turno en que más se queda corta (o menos sobra)."""
+        return min(pf.desvio_caudal for _e, pf in self.puntos)
+
+    @property
+    def mayor_desvio(self) -> float:
+        return max(pf.desvio_caudal for _e, pf in self.puntos)
+
+
+#: Cuánto puede quedarse corta la bomba en el turno más exigente: un 3 % es
+#: la imprecisión de leer una curva de catálogo, no una bomba que no llega.
+TOLERANCIA_CORTA = -0.03
+#: Cuánto puede sobrarle en el turno más holgado antes de descartarla: más de
+#: un 30 % es una bomba que trabajará lejos de su punto óptimo casi siempre.
+TOLERANCIA_HOLGADA = 0.30
+
+
+#: marca que se lee en `fuente` cuando la curva no la trae puesta
+_MARCAS_DE_FUENTE = ("Pedrollo", "Hidrostal")
+SIN_MARCA = "Sin marca"
+
+
+def marca_de(curva: CurvaBomba) -> str:
+    """El fabricante de la curva: el campo `marca`, o lo que dice su procedencia.
+
+    Las de fábrica sin marca la tienen en la fuente («Pedrollo F · …») o como
+    primera palabra del nombre (las motobombas: «Honda MAPH-13/3G»). Las del
+    usuario, si no la puso, quedan «Sin marca»: adivinarla por el nombre que
+    tecleó sería inventar.
+    """
+    if (curva.marca or "").strip():
+        return curva.marca.strip()
+    fuente = curva.fuente or ""
+    for m in _MARCAS_DE_FUENTE:
+        if fuente.lower().startswith(m.lower()):
+            return m
+    if fuente and curva.nombre:
+        return curva.nombre.split()[0]
+    return SIN_MARCA
+
+
+def potencia_eje_kw(curva: CurvaBomba, q_m3s: float, h_m: float, velocidad: float = 1.0) -> float:
+    """Potencia al eje que pide ese punto, en kW, con el rendimiento de la ficha.
+
+    0 si la ficha no trae rendimiento. Con solo el máximo se usa ese, y sale
+    por lo bajo (en ningún punto rinde más que en el mejor)."""
+    eta = curva.rendimiento(q_m3s, velocidad) if curva.rendimientos else curva.rendimiento_max
+    if eta <= 0 or q_m3s <= 0 or h_m <= 0:
+        return 0.0
+    return G * q_m3s * h_m / eta
+
+
+def potencia_para_ordenar(c: "Candidata") -> float:
+    """La del motor; en una bomba de eje libre, la que pide al eje (+10 % de
+    reserva, la de un motor comercial). Sin ninguna de las dos, al final."""
+    if c.curva.potencia_kw:
+        return c.curva.potencia_kw
+    eje = max((potencia_eje_kw(c.curva, pf.caudal_m3s, pf.altura_m, c.velocidad)
+               for _e, pf in c.puntos), default=0.0)
+    return 1.1 * eje if eje > 0 else 1e9
+
+
+def _puntos(curva: CurvaBomba, sistemas: List[Sistema], velocidad: float = 1.0):
+    """El punto de trabajo en cada sistema, o None si en alguno no hay o el motor no da."""
+    puntos = []
+    for s in sistemas:
+        pf = punto_de_funcionamiento(curva, s.adt_m, s.caudal_m3s, s.h_estatica_m, velocidad)
+        if pf.caudal_m3s <= 0 or motor_suficiente(curva, pf.caudal_m3s, pf.altura_m):
+            return None
+        puntos.append((s.etiqueta, pf))
+    return puntos or None
+
+
+#: Lo más que se baja el acelerador de una motobomba. Por debajo del 70 % de
+#: las rpm de la ficha el motor trabaja lejos de su par y la curva escalada
+#: por semejanza deja de ser fiable.
+VELOCIDAD_MIN_MOTOBOMBA = 0.70
+
+
+def velocidad_justa(curva: CurvaBomba, sistemas: List[Sistema]) -> float:
+    """El giro relativo con el que el turno más exigente recibe justo su caudal.
+
+    Para una motobomba, que se regula con el acelerador: a plena marcha suele
+    dar más de lo que pide la red. Devuelve 1.0 si ni a plena marcha llega, y
+    nunca menos de `VELOCIDAD_MIN_MOTOBOMBA`.
+    """
+    def peor(n):
+        pts = _puntos(curva, sistemas, n)
+        if pts is None:
+            return -1.0
+        return min(pf.desvio_caudal for _e, pf in pts)
+
+    if peor(1.0) <= 0:
+        return 1.0
+    bajo, alto = VELOCIDAD_MIN_MOTOBOMBA, 1.0
+    if peor(bajo) >= 0:
+        return bajo
+    for _ in range(40):
+        medio = 0.5 * (bajo + alto)
+        if peor(medio) >= 0:
+            alto = medio
+        else:
+            bajo = medio
+    return alto
+
+
+def seleccionar_bombas(
+    curvas: List[CurvaBomba],
+    sistemas: List[Sistema],
+    cuantas: int = 5,
+) -> List[Candidata]:
+    """Las bombas del catálogo que sirven para todos los sistemas, las mejores primero.
+
+    Sirve la que, cruzada con la curva de cada sistema (cada turno), da al
+    menos el caudal de diseño en todos y no se pasa en exceso en ninguno, y
+    cuyo motor aguanta todos esos puntos. Se ordenan por potencia del motor,
+    que es lo que se paga dos veces, al comprarla y en la factura, y a igual
+    potencia, por lo cerca que queda del caudal justo.
+
+    Una motobomba (`curva.regulable`) se evalúa con el acelerador ya ajustado:
+    al giro con el que el turno más exigente recibe justo su caudal. Así una
+    motobomba que a plena marcha sobra no se descarta, y la candidata dice a
+    cuántas rpm hay que ponerla.
+    """
+    buenas: List[Candidata] = []
+    for curva in curvas:
+        if curva.vacia or curva.problemas():
+            continue
+        velocidad = velocidad_justa(curva, sistemas) if curva.regulable else 1.0
+        puntos = _puntos(curva, sistemas, velocidad)
+        if not puntos:
+            continue
+        c = Candidata(curva, puntos, velocidad)
+        if c.peor_desvio < TOLERANCIA_CORTA or c.mayor_desvio > TOLERANCIA_HOLGADA:
+            continue
+        buenas.append(c)
+    buenas.sort(key=lambda c: (potencia_para_ordenar(c), abs(c.peor_desvio)))
+    return buenas[:cuantas]
+
+
+def aviso_velocidad_reducida(curva: CurvaBomba, velocidad: float, adt: float,
+                             q_diseno_m3s: float, h_estatica: float) -> str:
+    """Aviso si la bomba va con la velocidad bajada y así no llega a la ADT,
+    pero a plena velocidad sí. Vacío si no hay nada que decir.
+
+    Pasa al cambiar de bomba sin tocar el giro: la velocidad (el campo
+    `vel_bomba`) se ajustó para la bomba anterior y la nueva se queda corta,
+    con los emisores por debajo de su presión mínima.
+    """
+    if not velocidad or velocidad >= 0.999 or curva.vacia or q_diseno_m3s <= 0:
+        return ""
+    con = punto_de_funcionamiento(curva, adt, q_diseno_m3s, h_estatica, velocidad)
+    if con.caudal_m3s > 0 and con.desvio_caudal >= TOLERANCIA_CORTA:
+        return ""
+    plena = punto_de_funcionamiento(curva, adt, q_diseno_m3s, h_estatica, 1.0)
+    if plena.caudal_m3s <= 0 or plena.desvio_caudal < TOLERANCIA_CORTA:
+        return ""
+    return (tr("La bomba «{curva_nombre_or_la}» va al {x100_velocidad:.0f} % de su velocidad y así no llega a la ADT ({con_caudal_ls:.2f} L/s de {q_diseno_m3s_1000:.2f}); a plena velocidad sí ({plena_caudal_ls:.2f} L/s a {plena_altura_m:.1f} m). Esa velocidad es probablemente de la bomba anterior: ponga «vel_bomba» en 1 (o la que calcule «Bomba con variador de velocidad…») y vuelva a calcular.").format(curva_nombre_or_la=curva.nombre or 'la bomba', x100_velocidad=100 * velocidad, con_caudal_ls=con.caudal_ls, q_diseno_m3s_1000=q_diseno_m3s * 1000, plena_caudal_ls=plena.caudal_ls, plena_altura_m=plena.altura_m))
+
+
+def carga_del_motor(curva: CurvaBomba, q_m3s: float, h_m: float) -> float:
+    """Potencia hidráulica del punto sobre la del motor, en fracción. 0 si no se sabe.
+
+    En una motobomba es la comprobación que queda cuando la ficha no trae el
+    rendimiento: las bombas de este tamaño rinden entre 45 y 55 %, así que por
+    encima de un 50 % el motor ya va a plena carga o no llega.
+    """
+    if curva.potencia_kw <= 0 or q_m3s <= 0 or h_m <= 0:
+        return 0.0
+    return RHO * G * q_m3s * h_m / 1000.0 / curva.potencia_kw
+
+
+#: Potencia hidráulica sobre la del motor a partir de la cual se avisa en una
+#: motobomba: con un 50 % de rendimiento de la bomba, el motor va a plena carga.
+CARGA_MOTOR_AVISO = 0.50
+
+
+def nota_motobomba(c: Candidata) -> str:
+    """Una línea para una motobomba candidata: acelerador, carga del motor y consumo."""
+    partes = []
+    if c.velocidad < 0.995:
+        rpm = f" (unas {c.rpm:.0f} rpm)" if c.rpm else ""
+        partes.append(tr("Motobomba: acelerador al {x100_c_velocidad:.0f} %{rpm}").format(x100_c_velocidad=100 * c.velocidad, rpm=rpm))
+    else:
+        partes.append("Motobomba a plena marcha")
+    carga = max((carga_del_motor(c.curva, pf.caudal_m3s, pf.altura_m) for _e, pf in c.puntos),
+                default=0.0)
+    if carga > 0:
+        partes.append(tr("potencia hidráulica {x100_carga:.0f} % de la del motor").format(x100_carga=100 * carga)
+                      + (tr(" (irá a plena carga o no llegará)") if carga > CARGA_MOTOR_AVISO else ""))
+    if c.curva.consumo_lh:
+        partes.append(tr("consumo hasta {c_curva_consumo_lh:g} L/h de {c_curva_combustibl}").format(c_curva_consumo_lh=c.curva.consumo_lh, c_curva_combustibl=c.curva.combustible))
+    return "; ".join(partes) + "."
+
+
+def texto_seleccion(candidatas: List[Candidata], catalogo: str = "") -> str:
+    """Tabla de texto de las bombas que sirven, para el panel."""
+    titulo = "BOMBAS QUE SIRVEN" + (f" ({catalogo})" if catalogo else "")
+    lineas = ["", titulo, ""]
+    if not candidatas:
+        lineas.append(
+            tr("  Ninguna del catálogo da el caudal en todos los turnos sin pasarse "
+            "más de un 30 % en alguno. Pruebe con dos bombas en paralelo, con un "
+            "variador, o reparta los turnos de forma más pareja.")
+        )
+        return "\n".join(lineas)
+    lineas.append(tr("  Modelo                                Motor (kW)   Caudal en el peor turno"
+                  "   Holgura máx."))
+    for c in candidatas:
+        peor = min(c.puntos, key=lambda p: p[1].desvio_caudal)
+        if c.curva.potencia_kw:
+            motor = f"{c.curva.potencia_kw:9.2f}"
+        else:
+            p = potencia_para_ordenar(c)
+            motor = f"eje {p / 1.1:5.1f}" if p < 1e8 else "        —"
+        lineas.append(
+            tr("  {c_curva_nombre_36:<36} {motor:>10}   {peor_1_caudal_ls:7.2f} L/s en {peor_0:<6} ({x100_c_peor_desvio:+.0f} %)   {x100_c_mayor_desvio:+.0f} %").format(c_curva_nombre_36=c.curva.nombre[:36], motor=motor, peor_1_caudal_ls=peor[1].caudal_ls, peor_0=peor[0], x100_c_peor_desvio=100 * c.peor_desvio, x100_c_mayor_desvio=100 * c.mayor_desvio)
+        )
+        if c.curva.regulable:
+            lineas.append("      " + nota_motobomba(c))
+    lineas.append("")
+    lineas.append(
+        tr("  Ordenadas por potencia del motor («eje»: bomba de eje libre, sin motor; "
+        "es la potencia al eje que pide, y se ordena con un 10 % más). "
+        "«Caudal en el peor turno» es lo que da "
+        "la bomba cruzada con la curva de ese turno; la holgura es lo que le sobra "
+        "en el turno más fácil. Compruebe el NPSH y el rendimiento en la ficha.")
+    )
+    return "\n".join(lineas)
+
+
+# ---------------------------------------------------------------------------
+# Curvas de otros fabricantes, desde un CSV
+# ---------------------------------------------------------------------------
+
+#: Nombres de columna que se aceptan (en minúsculas, sin tildes ni espacios).
+_COLUMNAS_CSV = {
+    "modelo": ("modelo", "bomba", "nombre", "model"),
+    "q": ("q_ls", "caudal_ls", "q", "caudal", "q(l/s)", "caudal(l/s)"),
+    "h": ("h_m", "altura_m", "h", "altura", "adt", "h(m)", "altura(m)"),
+    "eta": ("eficiencia", "rendimiento", "eta", "eficiencia_pct", "rendimiento_pct",
+            "eficiencia(%)", "rendimiento(%)"),
+    "kw": ("kw", "potencia_kw", "p2_kw", "motor_kw", "potencia"),
+    "marca": ("marca", "fabricante", "brand"),
+}
+
+
+def _normalizar(texto: str) -> str:
+    import unicodedata
+
+    t = unicodedata.normalize("NFD", texto.strip().lower())
+    return "".join(c for c in t if unicodedata.category(c) != "Mn").replace(" ", "")
+
+
+def curvas_desde_csv(texto: str) -> Tuple[List[CurvaBomba], List[str]]:
+    """Curvas de bomba de un CSV: una fila por punto de la curva.
+
+    Columnas: `modelo`, `q_ls` (caudal en L/s), `h_m` (altura en m) y, si las
+    hay, `eficiencia` (en por ciento o en fracción), `kw` (motor) y `marca`. El
+    separador puede ser punto y coma, coma o tabulador; con punto y coma se
+    acepta la coma decimal. Las filas de un mismo modelo forman su curva.
+    Devuelve (curvas, avisos).
+    """
+    avisos: List[str] = []
+    lineas = [l for l in (texto or "").splitlines() if l.strip()]
+    if not lineas:
+        return [], ["El archivo está vacío."]
+    cab = lineas[0]
+    sep = ";" if cab.count(";") >= max(cab.count(","), cab.count("\t")) and ";" in cab \
+        else ("\t" if "\t" in cab else ",")
+    nombres = [_normalizar(c) for c in cab.split(sep)]
+    indice = {}
+    for clave, alias in _COLUMNAS_CSV.items():
+        for i, n in enumerate(nombres):
+            if n in alias:
+                indice[clave] = i
+                break
+    faltan = [c for c in ("modelo", "q", "h") if c not in indice]
+    if faltan:
+        return [], ["Faltan columnas: " + ", ".join(
+            {"modelo": "modelo", "q": "q_ls", "h": "h_m"}[c] for c in faltan)
+            + tr(". La primera fila tiene que traer los nombres de las columnas.")]
+
+    def numero(valor: str) -> Optional[float]:
+        v = valor.strip().replace(" ", "")
+        if sep == ";":
+            v = v.replace(",", ".")
+        try:
+            return float(v)
+        except ValueError:
+            return None
+
+    datos: Dict[str, dict] = {}
+    for k, linea in enumerate(lineas[1:], start=2):
+        partes = linea.split(sep)
+        if len(partes) <= max(indice.values()):
+            avisos.append(tr("Fila {k}: le faltan columnas, se salta.").format(k=k))
+            continue
+        modelo = partes[indice["modelo"]].strip()
+        q, h = numero(partes[indice["q"]]), numero(partes[indice["h"]])
+        if not modelo or q is None or h is None or q < 0 or h < 0:
+            avisos.append(tr("Fila {k}: modelo, caudal o altura no válidos, se salta.").format(k=k))
+            continue
+        d = datos.setdefault(modelo, {"puntos": [], "eta": [], "kw": 0.0, "marca": ""})
+        d["puntos"].append((q / 1000.0, h))
+        if "eta" in indice:
+            e = numero(partes[indice["eta"]])
+            if e is not None and e > 0:
+                d["eta"].append((q / 1000.0, e / 100.0 if e > 1.0 else e))
+        if "kw" in indice:
+            p = numero(partes[indice["kw"]])
+            if p is not None and p > 0:
+                d["kw"] = p
+        if "marca" in indice and partes[indice["marca"]].strip():
+            d["marca"] = partes[indice["marca"]].strip()
+
+    curvas = []
+    for modelo, d in datos.items():
+        if len(d["puntos"]) < 2:
+            avisos.append(tr("«{modelo}»: un solo punto, no es una curva; se salta.").format(modelo=modelo))
+            continue
+        curva = CurvaBomba(
+            puntos=sorted(d["puntos"]), nombre=modelo, rendimientos=sorted(d["eta"]),
+            ficha=(d["marca"] + " " + modelo).strip(), potencia_kw=d["kw"], marca=d["marca"],
+            rendimiento_max=max((e for _q, e in d["eta"]), default=0.0))
+        problemas = curva.problemas()
+        if problemas:
+            avisos.append(f"«{modelo}»: {problemas[0]} Se salta.")
+            continue
+        curvas.append(curva)
+    return curvas, avisos
+
+
+# ---------------------------------------------------------------------------
+# completar una curva leída de la capa
+# ---------------------------------------------------------------------------
+
+
+def completar_desde_catalogo(curva: Optional["CurvaBomba"], catalogo) -> Optional["CurvaBomba"]:
+    """La curva con lo que la capa no guarda, tomado del catálogo (0.106).
+
+    En la capa de tramos la bomba lleva solo su H-Q (campo «curva») y su nombre
+    («etiqueta»): el rendimiento, el NPSH requerido, las rpm y la marca se
+    quedan en el catálogo. Sin esto, una bomba elegida del catálogo e insertada
+    en la red perdía su NPSH requerido y el gráfico solo podía dibujar el
+    disponible.
+
+    Se busca en `catalogo` (curvas) una con el mismo nombre y casi la misma
+    H-Q (a menos de un 3 % en tres caudales): si el usuario cambió los
+    puntos, ya no es la del catálogo y no se completa. Lo que la curva ya
+    trae se respeta.
+    """
+    from dataclasses import replace as _replace
+
+    if curva is None or not curva.nombre or (curva.npshr and curva.rendimientos):
+        return curva
+    clave = curva.nombre.strip().lower()
+    for otra in catalogo or ():
+        if (getattr(otra, "nombre", "") or "").strip().lower() != clave:
+            continue
+        pts = curva.ordenada()
+        if len(pts) < 2:
+            continue
+        q_fin = pts[-1][0]
+        parecidas = True
+        for f in (0.0, 0.5, 0.9):
+            q = q_fin * f
+            h1, h2 = curva.carga(q), otra.carga(q)
+            if h1 is None or h2 is None or abs(h1 - h2) > 0.03 * max(abs(h2), 1.0):
+                parecidas = False
+                break
+        if not parecidas:
+            continue
+        return _replace(
+            curva,
+            rendimientos=list(curva.rendimientos or otra.rendimientos),
+            npshr=list(curva.npshr or otra.npshr),
+            ficha=curva.ficha or otra.ficha,
+            potencia_kw=curva.potencia_kw or otra.potencia_kw,
+            rendimiento_max=curva.rendimiento_max or otra.rendimiento_max,
+            fuente=curva.fuente or otra.fuente,
+            combustible=curva.combustible or otra.combustible,
+            rpm=curva.rpm or otra.rpm,
+            consumo_lh=curva.consumo_lh or otra.consumo_lh,
+            marca=curva.marca or otra.marca,
+        )
+    return curva

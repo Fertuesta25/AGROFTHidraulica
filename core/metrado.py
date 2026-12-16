@@ -9,16 +9,20 @@ Tres partes, que no tienen la misma certeza y se dicen por separado:
   por empalmes, cortes y desperdicio.
 * **Elementos**: emisores por modelo, válvulas por tipo y diámetro, bombas,
   hidrantes. Se cuentan, así que también son exactos.
-* **Accesorios**: tees, cruces, reducciones, codos, conectores de lateral y
-  finales de línea. Salen de la topología y de los ángulos del dibujo, así que
+* **Accesorios**: tees (reductoras si la derivación es menor), cruces,
+  reducciones, codos (también en los quiebres dentro de un tramo, si se da su
+  geometría), conectores de lateral, finales de línea, tapones y las uniones
+  de las tuberías que vienen en rollo. Salen de la topología y de los ángulos del dibujo, así que
   son una **estimación** para el presupuesto: un codo que en campo se resuelve
   curvando la manguera, o una tee que el instalador cambia por una silleta, no
   se pueden adivinar desde el plano.
 
-Todo se puede partir por sector (el campo `subunidad` de las capas).
+Todo se puede partir por subunidad (el campo `subunidad` de las capas).
 """
 
 from __future__ import annotations
+
+from .registro import silenciado
 
 import math
 from collections import defaultdict
@@ -27,12 +31,52 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from .red import Red, TipoNodo, TipoTramo
 
-SIN_SECTOR = "(sin sector)"
+SIN_SECTOR = "(sin subunidad)"
 
 #: A partir de cuántos grados de quiebre entre dos tramos se cuenta un codo.
 DESVIO_MIN_CODO = 22.5
 #: Hasta cuántos grados el codo es de 45; por encima, de 90.
 DESVIO_MAX_CODO_45 = 67.5
+
+#: Cómo se venden: (pieza, metros). El PVC en tubos de 6 m que empalman por
+#: campana (sin pieza aparte); el polietileno en rollos que se unen con una
+#: unión, salvo los diámetros grandes, que vienen en tiras de 12 m.
+LARGO_COMERCIAL = {
+    "PVC": ("tubo", 6.0),
+    "PE riego": ("rollo", 400.0),
+}
+#: Rollos de la línea de goteo Rivulis Hydro PC, de su ficha.
+ROLLOS_HYDRO_PC = {"12 mm": 600.0, "16 mm": 400.0, "17 mm": 350.0, "20 mm": 300.0}
+
+
+def pieza_comercial(tuberia) -> Optional[Tuple[str, float]]:
+    """(pieza, metros) en que se compra esa tubería, o None si no se sabe."""
+    material = (tuberia.material or "").strip()
+    if material in LARGO_COMERCIAL:
+        return LARGO_COMERCIAL[material]
+    if material.startswith("Rivulis"):
+        from . import cintas_rivulis
+
+        rollo = cintas_rivulis.rollos().get((material, tuberia.nominal, tuberia.clase))
+        if rollo:
+            return ("rollo", rollo)
+        return ("rollo", ROLLOS_HYDRO_PC.get(tuberia.nominal, 400.0))
+    if material.startswith("PE"):
+        try:
+            dn = float(str(tuberia.nominal).lower().replace("mm", "").strip())
+        except ValueError:
+            return None
+        if dn <= 63:
+            return ("rollo", 100.0)
+        if dn <= 110:
+            return ("rollo", 50.0)
+        return ("tira", 12.0)
+    return None
+
+
+def _empalma_con_union(pieza: str) -> bool:
+    """El PVC empalma por campana; el polietileno necesita una unión."""
+    return pieza in ("rollo", "tira")
 
 
 @dataclass
@@ -69,7 +113,7 @@ class Metrado:
         return sorted({p.sector for p in self.partidas if p.sector})
 
     def totales(self) -> List[Partida]:
-        """Las partidas sumadas para toda la red, sin partir por sector."""
+        """Las partidas sumadas para toda la red, sin partir por subunidad."""
         suma: Dict[Tuple, Partida] = {}
         for p in self.partidas:
             clave = (p.categoria, p.descripcion, p.unidad, p.precio, p.estimado)
@@ -85,7 +129,7 @@ class Metrado:
         cab = ["Categoría", "Descripción", "Unidad", "Cantidad", "Precio unitario",
                "Subtotal", "Estimado"]
         if por_sector:
-            cab.insert(0, "Sector")
+            cab.insert(0, "Subunidad")
         salida: List[List] = [cab]
         fuente = sorted(self.partidas, key=lambda p: (p.sector, _orden(p))) \
             if por_sector else self.totales()
@@ -98,7 +142,8 @@ class Metrado:
         return salida
 
 
-_ORDEN_CATEGORIAS = ["Tubería", "Emisor", "Válvula", "Bomba", "Hidrante", "Accesorio"]
+_ORDEN_CATEGORIAS = ["Tubería", "Pieza", "Emisor", "Válvula", "Bomba", "Hidrante",
+                     "Accesorio"]
 
 
 def _orden(p: Partida):
@@ -163,8 +208,20 @@ def calcular(
     sector_nodo: Optional[Dict[str, str]] = None,
     desperdicio_pct: float = 0.0,
     accesorios: bool = True,
+    ventosas=None,
+    vertices: Optional[Dict[str, List[Tuple[float, float]]]] = None,
+    valvula_subunidad: str = "hidráulica",
 ) -> Metrado:
-    """Metrado de la red. `sector_*` asignan cada elemento a su sector."""
+    """Metrado de la red. `sector_*` asignan cada elemento a su subunidad.
+
+    `valvula_subunidad`: «hidráulica», «manual» o «» (no contarlas). Un turno
+    abre y cierra subunidades, así que cada una necesita su válvula a la
+    entrada, del diámetro de su portalateral; donde ya hay una dibujada no se
+    cuenta otra.
+
+    `vertices`: {tramo: puntos de su trazo}, para contar los codos de los
+    quiebres que hay dentro de un tramo y no solo en sus nodos.
+    """
     m = Metrado(desperdicio_pct=desperdicio_pct)
     factor = 1.0 + max(0.0, desperdicio_pct) / 100.0
     partidas: Dict[Tuple, Partida] = {}
@@ -198,10 +255,16 @@ def calcular(
             nombre, tipo = n.emisor.nombre.strip(), (n.emisor.tipo or "").strip()
             desc = nombre if nombre.lower().startswith(tipo.lower()) \
                 else f"{tipo.capitalize()} {nombre}".strip()
+            # un nodo agrupado o de lateral equivalente son varios emisores
+            cuantos = max(1, int(getattr(n, "n_emisores", 1) or 1))
+            if cuantos > 1:
+                base = n.emisor.q_nom_lh / cuantos
+                if f"{base:g}" not in desc:
+                    desc = f"{desc} ({base:g} L/h)"
             _acumular(partidas, ("Emisor", desc, sec),
-                      Partida("Emisor", desc, "und", 1, n.emisor.costo, sec))
+                      Partida("Emisor", desc, "und", cuantos, n.emisor.costo, sec))
         elif n.tipo == TipoNodo.HIDRANTE:
-            desc = "Hidrante / toma de sector"
+            desc = "Hidrante / toma de subunidad"
             if n.presion_requerida:
                 desc += f" con regulador a {n.presion_requerida:g} m"
             _acumular(partidas, ("Hidrante", desc, sec),
@@ -225,9 +288,45 @@ def calcular(
             _acumular(partidas, ("Bomba", desc, sec),
                       Partida("Bomba", desc, "und", 1, 0.0, sec))
 
+    # --- la válvula de cada subunidad ------------------------------------------
+    if valvula_subunidad:
+        cuantas = _valvulas_de_subunidad(red, sector_nodo, valvula_subunidad, partidas)
+        if cuantas:
+            m.notas.append(
+                f"Una válvula {valvula_subunidad} a la entrada de cada subunidad ({cuantas}), "
+                "del diámetro de su portalateral: es la que abre y cierra cada turno. Donde "
+                "ya hay una válvula dibujada a la entrada no se cuenta otra."
+            )
+
+    # --- ventosas y purgas, si se ubicaron ------------------------------------
+    if ventosas is not None and getattr(ventosas, "accesorios", None):
+        for a in ventosas.accesorios:
+            sec = _sector(sector_tramo, a.tramo)
+            nombre = f"{a.descripcion} {getattr(a, 'dn', '') or ''}".strip()
+            _acumular(partidas, ("Válvula", nombre, sec),
+                      Partida("Válvula", nombre, "und", 1, 0.0, sec, estimado=True))
+        m.notas.append(
+            "Las ventosas y purgas salen del perfil de la conducción (puntos altos y "
+            "bajos, cambios de pendiente y tramos largos): ubíquelas en obra con el "
+            "replanteo."
+        )
+
+    # --- piezas comerciales y sus uniones --------------------------------
+    if accesorios:
+        piezas = _piezas(red, sector_tramo, factor)
+        for clave, p in piezas.items():
+            _acumular(partidas, clave, p)
+        if piezas:
+            m.notas.append(
+                "Tubos y rollos por su largo comercial (PVC en tubos de 6 m que empalman "
+                "por campana; polietileno en rollos o tiras, unidos con una unión; la "
+                "línea de goteo en sus rollos de fábrica). Se cuentan por subunidad, así que "
+                "el total redondea hacia arriba en cada una."
+            )
+
     # --- accesorios, por topología -----------------------------------------
     if accesorios:
-        for clave, p in _accesorios(red, sector_nodo).items():
+        for clave, p in _accesorios(red, sector_nodo, vertices, sector_tramo).items():
             _acumular(partidas, clave, p)
         m.notas.append(
             "Los accesorios salen de la topología y de los ángulos del dibujo: son "
@@ -238,7 +337,108 @@ def calcular(
     return m
 
 
-def _accesorios(red: Red, sector_nodo) -> Dict[Tuple, Partida]:
+def _valvulas_de_subunidad(red: Red, sector_nodo, tipo: str,
+                           partidas: Dict[Tuple, Partida]) -> int:
+    from .subunidades import identificar
+
+    try:
+        padre = red.arbol()
+        subunidades = identificar(red, padre)
+    except Exception:  # noqa: BLE001 - sin árbol (sin fuente) no hay subunidades
+        silenciado()
+        return 0
+    cuantas = 0
+    for su in subunidades:
+        enlace = padre.get(su.cabecera)
+        if enlace is not None:
+            llega = red.tramos.get(enlace[1])
+            if llega is not None and llega.es_valvula:
+                continue
+        salen = [red.tramos[t] for t in su.tramos
+                 if t in red.tramos and su.cabecera in (red.tramos[t].nodo_ini,
+                                                        red.tramos[t].nodo_fin)
+                 and red.tramos[t].tuberia is not None]
+        nominal = _nominal(max(salen, key=_di)) if salen else "?"
+        desc = f"Válvula {tipo} de subunidad {nominal}"
+        # con el hidrante compartido, cada válvula es de su subunidad
+        sec = su.sector or _sector(sector_nodo, su.cabecera)
+        _acumular(partidas, ("Válvula", desc, sec),
+                  Partida("Válvula", desc, "und", 1, 0.0, sec, estimado=True))
+        cuantas += 1
+    return cuantas
+
+
+def _piezas(red: Red, sector_tramo, factor: float) -> Dict[Tuple, Partida]:
+    """Tubos o rollos por tubería, y las uniones entre rollos.
+
+    Los rollos se cuentan sobre el total de metros de cada tubería en la
+    subunidad (con el desperdicio); las uniones, por tramo continuo: un lateral
+    de 450 m con rollos de 400 lleva una, y cien laterales de 100 m, ninguna.
+    """
+    from . import subunidades as su_mod
+
+    salida: Dict[Tuple, Partida] = {}
+    metros: Dict[Tuple, float] = defaultdict(float)
+    tuberias = {}
+    for t in red.tuberias():
+        if t.tuberia is None or t.longitud <= 0:
+            continue
+        clave = (t.tuberia.etiqueta(), _sector(sector_tramo, t.id))
+        metros[clave] += t.longitud * factor
+        tuberias[clave[0]] = t.tuberia
+    for (desc, sec), largo in metros.items():
+        pieza = pieza_comercial(tuberias[desc])
+        if pieza is None:
+            continue
+        nombre, m = pieza
+        cuantas = math.ceil(largo / m - 1e-9)
+        texto = f"{nombre.capitalize()}s de {m:g} m de {desc}"
+        _acumular(salida, ("Pieza", texto, sec),
+                  Partida("Pieza", texto, nombre, cuantas, 0.0, sec, estimado=True))
+
+    def union(tub, largo, sec):
+        pieza = pieza_comercial(tub)
+        if pieza is None or not _empalma_con_union(pieza[0]):
+            return
+        n = max(0, math.ceil(largo / pieza[1] - 1e-9) - 1)
+        if n:
+            texto = f"Unión {tub.material} {tub.nominal}"
+            _acumular(salida, ("Accesorio", texto, sec),
+                      Partida("Accesorio", texto, "und", n, 0.0, sec, estimado=True))
+
+    en_lateral = set()
+    try:
+        for su in su_mod.identificar(red):
+            for lat in su.laterales:
+                tub = next((red.tramos[t].tuberia for t in lat.tramos
+                            if red.tramos[t].tuberia is not None), None)
+                en_lateral.update(lat.tramos)
+                if tub is not None and lat.tramos:
+                    union(tub, lat.longitud, _sector(sector_tramo, lat.tramos[0]))
+    except Exception:  # noqa: BLE001 - sin fuente no hay laterales que recorrer
+        silenciado()
+        pass
+    for t in red.tuberias():
+        if t.tuberia is not None and t.id not in en_lateral:
+            union(t.tuberia, t.longitud, _sector(sector_tramo, t.id))
+    return salida
+
+
+def _quiebres(puntos: List[Tuple[float, float]]) -> List[float]:
+    """Ángulo de quiebre en cada vértice interior de un trazo."""
+    salida = []
+    for a, b, c in zip(puntos, puntos[1:], puntos[2:]):
+        u = (b[0] - a[0], b[1] - a[1])
+        w = (c[0] - b[0], c[1] - b[1])
+        nu, nw = math.hypot(*u), math.hypot(*w)
+        if nu < 1e-9 or nw < 1e-9:
+            continue
+        coseno = max(-1.0, min(1.0, (u[0] * w[0] + u[1] * w[1]) / (nu * nw)))
+        salida.append(math.degrees(math.acos(coseno)))
+    return salida
+
+
+def _accesorios(red: Red, sector_nodo, vertices=None, sector_tramo=None) -> Dict[Tuple, Partida]:
     salida: Dict[Tuple, Partida] = {}
     incidentes: Dict[str, List[str]] = defaultdict(list)
     for t in red.tuberias():
@@ -304,8 +504,24 @@ def _accesorios(red: Red, sector_nodo) -> Dict[Tuple, Partida]:
             continue
 
         mayor = max((red.tramos[x] for x in tramos), key=_di)
+        menor = min((red.tramos[x] for x in tramos), key=_di)
         pieza = "Tee" if grado == 3 else ("Cruz" if grado == 4 else f"Derivación de {grado}")
-        poner(f"{pieza} {mayor.tuberia.material} {_nominal(mayor)}", sec)
+        if _di(mayor) - _di(menor) > 0.05:
+            poner(f"{pieza} reductora {mayor.tuberia.material} {_nominal(mayor)} × "
+                  f"{_nominal(menor)}", sec)
+        else:
+            poner(f"{pieza} {mayor.tuberia.material} {_nominal(mayor)}", sec)
+
+    # --- quiebres dentro de un tramo ------------------------------------
+    for tid, puntos in (vertices or {}).items():
+        t = red.tramos.get(tid)
+        if t is None or t.tuberia is None or t.tipo == TipoTramo.LATERAL or len(puntos) < 3:
+            continue
+        sec = _sector(sector_tramo, tid)
+        for ang in _quiebres(puntos):
+            if ang >= DESVIO_MIN_CODO:
+                grados = 45 if ang <= DESVIO_MAX_CODO_45 else 90
+                poner(f"Codo {grados}° {t.tuberia.material} {_nominal(t)}", sec)
     return salida
 
 
@@ -363,19 +579,19 @@ def _a_texto_es(v) -> str:
 
 
 def escribir_xlsx(m: Metrado, ruta: str) -> None:
-    """Libro con una hoja de totales y otra partida por sector."""
+    """Libro con una hoja de totales y otra partida por subunidad."""
     from .xlsx import escribir
 
     hojas = [("Metrado", m.filas(por_sector=False))]
     if len(m.sectores()) > 1 or (m.sectores() and m.sectores() != [SIN_SECTOR]):
-        hojas.append(("Por sector", m.filas(por_sector=True)))
+        hojas.append(("Por subunidad", m.filas(por_sector=True)))
     if m.notas:
         hojas.append(("Notas", [["Nota"]] + [[n] for n in m.notas]))
     escribir(ruta, hojas)
 
 
 def sectores_desde_atributos(pares: Iterable[Tuple[str, object]]) -> Dict[str, str]:
-    """{id: sector} a partir de pares (id, subunidad) leídos de una capa."""
+    """{id: subunidad} a partir de pares (id, subunidad) leídos de una capa."""
     salida: Dict[str, str] = {}
     for ident, sub in pares:
         if ident in (None, ""):

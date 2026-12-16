@@ -89,10 +89,28 @@ SIMBOLOS = {
       <path d="M34 24 84 50 34 76z" fill="{TINTA}" stroke="{TINTA}"
             stroke-width="4"/>
     """,
-    # --- válvula: el corbatín, medio lleno y medio hueco --------------------
+    # --- válvula: el corbatín, medio lleno y medio hueco, con su volante ------
+    #
+    # El volante (el vástago y la T de arriba) es lo que hace que se lea como
+    # una válvula y no como dos triángulos: es el símbolo de los esquemas, el
+    # mismo de la purga. El corbatín queda casi centrado en el lienzo, que es donde
+    # QGIS ancla el símbolo; el volante sube desde ese centro (0.120.7).
     "valvula": f"""
-      <path d="M14 22 50 50 14 78z" fill="{TINTA}" stroke="{TINTA}"/>
-      <path d="M86 22 50 50 86 78z" fill="none" stroke="{TINTA}"/>
+      <path d="M14 28 50 54 14 80z" fill="{TINTA}" stroke="{TINTA}"/>
+      <path d="M86 28 50 54 86 80z" fill="none" stroke="{TINTA}"/>
+      <path d="M50 54V16M32 16H68" stroke="{TINTA}"/>
+    """,
+    # --- válvula de alivio (0.130.0) -----------------------------------------
+    #
+    # El símbolo de los esquemas: válvula en ángulo (entra por abajo, descarga
+    # hacia un lado) con el muelle encima, que es lo que la distingue de una
+    # válvula de corte y de una purga. El cruce de los dos triángulos queda en
+    # el centro del lienzo, que es donde QGIS ancla el símbolo.
+    "alivio": f"""
+      <path d="M34 88H66L50 52z" fill="{AGUA}" stroke="{TINTA}"/>
+      <path d="M88 34V70L50 52z" fill="none" stroke="{TINTA}"/>
+      <path d="M50 52V42L38 37 62 29 38 21 62 13 50 8" stroke="{TINTA}"
+            stroke-linejoin="miter"/>
     """,
     # --- hidrante: la toma del sector ---------------------------------------
     "hidrante": f"""

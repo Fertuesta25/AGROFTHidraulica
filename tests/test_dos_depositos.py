@@ -75,8 +75,14 @@ def hazen_williams_caudal(hf: float, largo: float, di_m: float, c: float) -> flo
 
 
 def red_dos_depositos(valvula: TipoValvula = None, pegada: bool = False) -> Red:
-    """Depósito alto → tubería → (válvula) → depósito bajo."""
+    """Depósito alto → tubería → (válvula) → depósito bajo.
+
+    Con Hazen-Williams y pérdidas locales, explícitos: las comprobaciones son
+    contra la fórmula de Hazen-Williams a mano y la longitud mayorada.
+    """
     r = Red()
+    r.parametros.metodo_perdida = "HW"
+    r.parametros.incluir_perdidas_locales = True
     r.add_nodo(Nodo("R1", TipoNodo.RESERVORIO, 0, 0, cota=COTA_ALTA, carga_fija=COTA_ALTA))
     r.add_nodo(Nodo("R2", TipoNodo.RESERVORIO, LARGO + 10, 0, cota=COTA_BAJA,
                     carga_fija=COTA_BAJA))

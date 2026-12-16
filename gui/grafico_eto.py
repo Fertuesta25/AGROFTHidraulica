@@ -20,6 +20,7 @@ from qgis.PyQt.QtGui import QBrush, QFont, QPainter, QPen, QPolygonF
 from qgis.PyQt.QtWidgets import QWidget
 
 from . import lienzo as lz
+from ..core.i18n import tr
 
 MARGEN_IZQ = 46
 MARGEN_DER = 12
@@ -74,7 +75,7 @@ class LienzoEto(QWidget):
             pintor.setPen(QPen(lz.TEXTO))
             pintor.drawText(
                 self.rect(), lz.alineacion("AlignCenter"),
-                "Complete el clima para ver la demanda mensual.",
+                tr("Complete el clima para ver la demanda mensual."),
             )
             pintor.end()
             return
@@ -83,14 +84,14 @@ class LienzoEto(QWidget):
         ancho_mes = arriba.width() / 12.0
 
         techo = self._techo(list(self.eto) + list(self.etc))
-        self._rejilla(pintor, arriba, techo, "Demanda del cultivo (mm/día)")
+        self._rejilla(pintor, arriba, techo, tr("Demanda del cultivo (mm/día)"))
         self._barras(pintor, arriba, techo, ancho_mes, self.etc, lz.VERDE,
                      lz.VERDE_SUAVE, marcar=False)
         self._linea_eto(pintor, arriba, techo, ancho_mes)
-        self._etiqueta_serie(pintor, arriba, ancho_mes, self.etc, "ETc", lz.VERDE)
+        self._etiqueta_serie(pintor, arriba, ancho_mes, self.etc, tr("ETc"), lz.VERDE)
 
         techo_neta = self._techo(self.neta)
-        self._rejilla(pintor, abajo, techo_neta, "Necesidad neta de riego (mm/día)")
+        self._rejilla(pintor, abajo, techo_neta, tr("Necesidad neta de riego (mm/día)"))
         self._barras(pintor, abajo, techo_neta, ancho_mes, self.neta, lz.MORADO,
                      lz.MORADO_SUAVE, marcar=True)
         self._meses(pintor, abajo, ancho_mes)
@@ -110,7 +111,7 @@ class LienzoEto(QWidget):
             pintor.drawText(
                 QRectF(0, y - 8, MARGEN_IZQ - 6, 16),
                 lz.alineacion("AlignRight") | lz.alineacion("AlignVCenter"),
-                lz.formatear(valor),
+                tr(lz.formatear(valor)),
             )
         pintor.setPen(QPen(lz.EJE, 1))
         pintor.drawLine(marco.bottomLeft(), marco.bottomRight())
@@ -119,7 +120,7 @@ class LienzoEto(QWidget):
         pintor.drawText(
             QRectF(marco.left(), marco.top() - 16, marco.width(), 14),
             lz.alineacion("AlignLeft"),
-            titulo,
+            tr(titulo),
         )
 
     def _barras(self, pintor, marco, techo, ancho_mes, serie, color, suave, marcar):
@@ -158,7 +159,7 @@ class LienzoEto(QWidget):
         pintor.drawText(
             QRectF(ultimo.x() - 34, ultimo.y() - 16, 32, 13),
             lz.alineacion("AlignRight"),
-            "ETo",
+            tr("ETo"),
         )
 
     def _etiqueta_serie(self, pintor, marco, ancho_mes, serie, texto, color):
@@ -173,7 +174,7 @@ class LienzoEto(QWidget):
         pintor.drawText(
             QRectF(marco.left() + (i + 0.5) * ancho_mes - 40, y + 2, 38, 13),
             lz.alineacion("AlignRight"),
-            texto,
+            tr(texto),
         )
 
     def _meses(self, pintor, marco, ancho_mes):
@@ -184,7 +185,7 @@ class LienzoEto(QWidget):
             pintor.drawText(
                 QRectF(marco.left() + i * ancho_mes, marco.bottom() + 4, ancho_mes, 14),
                 lz.alineacion("AlignHCenter"),
-                inicial,
+                tr(inicial),
             )
 
     def _marca_punta(self, pintor, marco, techo, ancho_mes):
@@ -192,7 +193,7 @@ class LienzoEto(QWidget):
             return
         x = marco.left() + (self.punta + 0.5) * ancho_mes
         y = self._y(marco, techo, self.neta[self.punta])
-        texto = f"mes de diseño · {self.neta[self.punta]:.2f}"
+        texto = tr("mes de diseño · {neta_self_punta:.2f}").format(neta_self_punta=self.neta[self.punta])
         ancho = 130.0
         # el rótulo se pega al borde si el mes punta cae al final del año
         izquierda = min(max(marco.left(), x - ancho / 2.0), marco.right() - ancho)
@@ -201,7 +202,7 @@ class LienzoEto(QWidget):
         pintor.drawText(
             QRectF(izquierda, max(marco.top() + 1, y - 15), ancho, 13),
             lz.alineacion("AlignHCenter"),
-            texto,
+            tr(texto),
         )
 
 
@@ -209,17 +210,17 @@ def resumen_html(eto: Sequence, etc: Sequence, punta: Optional[int], meses,
                  neta: Optional[Sequence] = None) -> str:
     """Una línea con lo que el gráfico enseña."""
     if punta is None or not etc or etc[punta] is None:
-        return "Sin datos de clima suficientes."
+        return tr("Sin datos de clima suficientes.")
     anual = sum(v for v in etc if v) * 30.4
     partes = [
-        f"Mes de diseño <b>{meses[punta]}</b>",
-        f"ETo <b>{eto[punta]:.2f}</b> mm/día",
-        f"ETc <b>{etc[punta]:.2f}</b> mm/día",
+        tr("Mes de diseño <b>{meses_punta}</b>").format(meses_punta=meses[punta]),
+        tr("ETo <b>{eto_punta:.2f}</b> mm/día").format(eto_punta=eto[punta]),
+        tr("ETc <b>{etc_punta:.2f}</b> mm/día").format(etc_punta=etc[punta]),
     ]
     if neta and neta[punta] is not None:
-        partes.append(f"necesidad neta <b>{neta[punta]:.2f}</b> mm/día")
+        partes.append(tr("necesidad neta <b>{neta_punta:.2f}</b> mm/día").format(neta_punta=neta[punta]))
         riego = sum(v for v in neta if v) * 30.4
-        partes.append(f"riego anual <b>{riego:.0f}</b> mm de <b>{anual:.0f}</b> de ETc")
+        partes.append(tr("riego anual <b>{riego:.0f}</b> mm de <b>{anual:.0f}</b> de ETc").format(riego=riego, anual=anual))
     else:
-        partes.append(f"demanda anual <b>{anual:.0f}</b> mm")
+        partes.append(tr("demanda anual <b>{anual:.0f}</b> mm").format(anual=anual))
     return " · ".join(partes)

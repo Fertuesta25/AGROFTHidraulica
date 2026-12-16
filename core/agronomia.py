@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Sistemas y coeficientes
@@ -177,12 +177,24 @@ class DatosAgronomicos:
     # --- eficiencia ----------------------------------------------------
     eficiencia_aplicacion: float = 0.90
     cu: float = 0.90
-    convenio_eficiencia: str = "ea"   # "ea" | "cu_ea"
+    convenio_eficiencia: str = "ea"   # "ea" | "cu_ea" | "cu_k"
 
     # --- emisor y operación --------------------------------------------
     q_emisor: float = 4.0             # L/h
+    #: el gotero o microaspersor elegido del catálogo (su nombre); vacío = a mano
+    emisor: str = ""
     n_emisores: int = 4               # por planta
+    #: separación entre emisores sobre el lateral, m. Si es positiva manda ella
+    #: y los emisores por planta salen de la cuenta: marco entre plantas ÷
+    #: separación, por cada lateral de la fila. En una línea con el gotero
+    #: integrado no tiene por qué ser un número entero (2 m ÷ 0.30 m = 6.67).
+    #: 0 = los emisores por planta se dan a mano, como antes de la 0.94
+    separacion_emisores: float = 0.0
     diametro_mojado: float = 1.2      # m, del bulbo o del microaspersor
+    #: laterales por fila de plantas: 1, o 2 a los lados de la fila
+    laterales_por_fila: int = 1
+    #: separación entre los dos laterales de una misma fila, m
+    entre_laterales: float = 1.0
     #: sobre qué superficie se mide el % humedecido: el marco entero o la
     #: proyección de la copa. En frutales de marco ancho la diferencia decide
     #: si hacen falta cuatro emisores o dieciséis
@@ -193,12 +205,21 @@ class DatosAgronomicos:
     intervalo: float = 1.0            # días entre riegos
     jornada: float = 20.0             # horas de riego al día
     area_total_ha: float = 1.0
+    #: turnos fijados (en «Turnos de riego» o a mano). 0 = los que quepan en la
+    #: jornada, como hasta la 0.100
+    turnos_fijos: int = 0
+    #: de dónde sale la superficie: «fundo», «subunidades» o «mano» (vacío en
+    #: los diseños de antes de la 0.90)
+    area_origen: str = ""
 
     # --- solo aspersión --------------------------------------------------
     marco_aspersores: float = 12.0    # m entre aspersores en el lateral
     marco_lateral: float = 12.0       # m entre laterales
     q_aspersor: float = 1500.0        # L/h
-    tiempo_cambio: float = 0.5        # h por postura
+    tiempo_cambio: float = 0.5        # h por postura (0 en cobertura fija)
+    aspersor: str = ""                # modelo del catálogo (informativo)
+    diametro_aspersor: float = 0.0    # m, diámetro mojado de la ficha
+    viento_ms: float = 0.0            # m/s, velocidad media en las horas de riego
 
     suelo: Suelo = field(default_factory=Suelo)
 
@@ -242,6 +263,9 @@ class ResultadoAgronomico:
     necesidades_netas: float = 0.0    # mm/día
     fraccion_lavado: float = 0.0
     eficiencia: float = 1.0
+    #: con el convenio «cu_k»: K = máx(1 − Ea; LR), lo que se pierde por
+    #: percolación o se aplica de más para lavar (Keller; Monge Redondo)
+    coef_k: float = 0.0
     necesidades_totales: float = 0.0  # mm/día
 
     dosis_diaria_planta: float = 0.0  # L/planta/día
@@ -255,6 +279,9 @@ class ResultadoAgronomico:
     objetivo_humedecido: float = 0.0
     referencia_humedecido: float = 0.0   # m² sobre los que se mide
     emisores_minimos: int = 0
+    #: los emisores por planta del diseño (no los mínimos): los de la uniformidad
+    #: con la separación fijada pueden ser fraccionarios (una línea continua)
+    emisores_por_planta: float = 0.0
 
     caudal_planta: float = 0.0        # L/h
     caudal_ha: float = 0.0            # L/s por hectárea
@@ -262,16 +289,25 @@ class ResultadoAgronomico:
     caudal_por_turno: float = 0.0     # L/s del turno más exigente
 
     turnos: int = 1
+    #: los que caben en la jornada con ese tiempo de riego (= turnos si no se fijan)
+    turnos_que_caben: int = 1
     area_por_turno: float = 0.0       # ha
     intervalo_maximo: float = 0.0     # días que aguanta el suelo
 
     # lo que se lleva al dibujo
     separacion_emisores: float = 0.0  # m sobre el lateral
     separacion_laterales: float = 0.0 # m
+    #: aspersión: separación máxima recomendada con ese viento, m (0 = sin dato)
+    espaciamiento_max: float = 0.0
     caudal_emisor: float = 0.0        # L/h
+    laterales_por_fila: int = 1
+    entre_laterales: float = 0.0      # m, con dos laterales por fila
 
     mensajes: List[str] = field(default_factory=list)
     alertas: List[str] = field(default_factory=list)
+    #: los datos con que se calculó: el resumen los necesita (el marco, el
+    #: suelo, el cultivo) y los de la ventana pueden ser ya otros
+    datos: Any = field(default=None, repr=False, compare=False)
 
     def filas(self) -> List[Tuple[str, str, str]]:
         """(concepto, valor, unidad) para la tabla de resultados."""
@@ -285,7 +321,15 @@ class ResultadoAgronomico:
         filas += [
             ("Necesidades netas", f"{self.necesidades_netas:.2f}", "mm/día"),
             ("Fracción de lavado", f"{self.fraccion_lavado * 100:.1f}", "%"),
-            ("Eficiencia de aplicación", f"{self.eficiencia * 100:.1f}", "%"),
+        ]
+        if self.coef_k > 0:
+            filas += [
+                ("Coeficiente K = máx(1 − Ea; LR)", f"{self.coef_k * 100:.1f}", "%"),
+                ("Coeficiente de uniformidad (CU)", f"{self.eficiencia * 100:.1f}", "%"),
+            ]
+        else:
+            filas.append(("Eficiencia de aplicación", f"{self.eficiencia * 100:.1f}", "%"))
+        filas += [
             ("Necesidades totales", f"{self.necesidades_totales:.2f}", "mm/día"),
             ("Lámina por riego", f"{self.lamina_por_riego:.2f}", "mm"),
         ]
@@ -295,14 +339,19 @@ class ResultadoAgronomico:
                 ("Dosis por planta y riego", f"{self.dosis_por_riego:.1f}", "L"),
                 ("Área mojada por planta", f"{self.area_mojada:.2f}", "m²"),
                 ("Porcentaje de área humedecida", f"{self.porcentaje_humedecido:.1f}", "%"),
+                ("Emisores por planta", formato_emisores(self.emisores_por_planta), ""),
                 ("Emisores mínimos por planta", f"{self.emisores_minimos}", ""),
                 ("Caudal por planta", f"{self.caudal_planta:.1f}", "L/h"),
             ]
         else:
             filas.append(("Pluviometría del sistema", f"{self.pluviometria:.2f}", "mm/h"))
+            if self.espaciamiento_max > 0:
+                filas.append(("Separación máxima entre aspersores", f"{self.espaciamiento_max:.1f}", "m"))
         filas += [
             ("Tiempo de riego", f"{self.tiempo_riego:.2f}", "h"),
             ("Turnos en la jornada", f"{self.turnos}", ""),
+        ] + ([("Turnos que caben en la jornada", f"{self.turnos_que_caben}", "")]
+             if self.turnos != self.turnos_que_caben else []) + [
             ("Superficie por turno", f"{self.area_por_turno:.2f}", "ha"),
             ("Caudal por hectárea", f"{self.caudal_ha:.3f}", "L/s·ha"),
             ("Caudal del turno", f"{self.caudal_por_turno:.2f}", "L/s"),
@@ -328,7 +377,7 @@ class ResultadoAgronomico:
 
 def calcular(d: DatosAgronomicos) -> ResultadoAgronomico:
     """Diseño agronómico completo, del clima al caudal del cabezal."""
-    r = ResultadoAgronomico(sistema=d.sistema)
+    r = ResultadoAgronomico(sistema=d.sistema, datos=d)
 
     if d.eto <= 0:
         r.ok = False
@@ -358,7 +407,14 @@ def calcular(d: DatosAgronomicos) -> ResultadoAgronomico:
         r.ok = False
         r.mensajes.append("La eficiencia de aplicación tiene que ser positiva.")
         return r
-    r.necesidades_totales = r.necesidades_netas / (r.eficiencia * (1.0 - r.fraccion_lavado))
+    if d.convenio_eficiencia == "cu_k":
+        # Nb = Nn / (CU · (1 − K)), K = máx(1 − Ea; LR): el lavado no se suma a
+        # la percolación, la aprovecha (Keller y Bliesner; Monge Redondo)
+        ea = max(0.0, min(1.0, d.eficiencia_aplicacion))
+        r.coef_k = max(1.0 - ea, r.fraccion_lavado)
+        r.necesidades_totales = r.necesidades_netas / (r.eficiencia * (1.0 - r.coef_k))
+    else:
+        r.necesidades_totales = r.necesidades_netas / (r.eficiencia * (1.0 - r.fraccion_lavado))
 
     # --- 2. dosis y tiempo ----------------------------------------------
     intervalo = max(0.1, d.intervalo)
@@ -415,6 +471,9 @@ def _eficiencia(d: DatosAgronomicos) -> float:
     ea = max(0.0, min(1.0, d.eficiencia_aplicacion))
     if d.convenio_eficiencia == "cu_ea":
         return ea * max(0.0, min(1.0, d.cu))
+    if d.convenio_eficiencia == "cu_k":
+        # la eficiencia entra por K; aquí divide solo la uniformidad
+        return max(0.0, min(1.0, d.cu))
     return ea
 
 
@@ -423,28 +482,102 @@ def _localizado(d: DatosAgronomicos, r: ResultadoAgronomico, intervalo: float) -
     r.dosis_diaria_planta = r.necesidades_totales * area          # 1 mm = 1 L/m²
     r.dosis_por_riego = r.dosis_diaria_planta * intervalo
 
-    n = max(1, int(d.n_emisores))
+    laterales = _laterales(d)
+    n = emisores_por_planta(d)
     q = max(1e-9, d.q_emisor)
     r.caudal_planta = n * q
+    r.emisores_por_planta = n
     r.tiempo_riego = r.dosis_por_riego / r.caudal_planta
 
     # --- área mojada ----------------------------------------------------
-    radio = max(0.0, d.diametro_mojado) / 2.0
-    area_emisor = math.pi * radio * radio
-    r.area_mojada = n * area_emisor
+    r.area_mojada = area_mojada(d.marco_plantas, n, laterales, d.diametro_mojado,
+                                d.entre_laterales)
     referencia = _referencia_humedecido(d)
     r.referencia_humedecido = referencia
     r.porcentaje_humedecido = 100.0 * min(r.area_mojada, referencia) / referencia
     objetivo = objetivo_humedecido(d)
     r.objetivo_humedecido = objetivo
-    if area_emisor > 0:
-        r.emisores_minimos = max(1, math.ceil(objetivo / 100.0 * referencia / area_emisor))
+    r.emisores_minimos = _emisores_minimos(d, laterales, referencia, objetivo)
 
     # --- caudales --------------------------------------------------------
     r.caudal_ha = d.plantas_por_ha * r.caudal_planta / 3600.0
-    r.separacion_emisores = d.marco_plantas / n
+    r.separacion_emisores = (d.separacion_emisores if d.separacion_emisores > 0
+                             else d.marco_plantas / (n // laterales))
     r.separacion_laterales = d.marco_filas
+    r.laterales_por_fila = laterales
+    r.entre_laterales = d.entre_laterales if laterales > 1 else 0.0
     r.caudal_emisor = q
+
+
+def _laterales(d: DatosAgronomicos) -> int:
+    return 2 if int(d.laterales_por_fila or 1) >= 2 else 1
+
+
+def emisores_por_planta(d: DatosAgronomicos):
+    """Los emisores que riegan una planta.
+
+    Con la separación fijada, marco entre plantas ÷ separación en cada lateral
+    de la fila: un número real, porque en una línea de goteo los goteros no
+    caen a la par de las plantas. Sin ella, los de a mano (entero)."""
+    if d.separacion_emisores > 0:
+        return _laterales(d) * max(0.0, d.marco_plantas) / d.separacion_emisores
+    return _emisores_por_planta(d)
+
+
+def formato_emisores(n) -> str:
+    """4 si es entero; 6.67 si no."""
+    n = float(n or 0)
+    if abs(n - round(n)) < 0.005:
+        return f"{round(n):d}"
+    return f"{n:.2f}"
+
+
+def _emisores_por_planta(d: DatosAgronomicos) -> int:
+    """Emisores por planta, múltiplo de los laterales de la fila."""
+    laterales = _laterales(d)
+    por_lateral = max(1, math.ceil(max(1, int(d.n_emisores)) / laterales))
+    return por_lateral * laterales
+
+
+def area_mojada(marco_plantas: float, n: int, laterales: int, diametro: float,
+                entre_laterales: float = 1.0) -> float:
+    """Área mojada por planta, m², contando los solapes.
+
+    Cada emisor moja un círculo de diámetro D. Si los emisores de un lateral van
+    a menos de D, los círculos se pisan y lo mojado es una franja de ancho D a
+    lo largo de la fila, no la suma de los círculos: contarlos sumados daba
+    porcentajes que no existen al poner emisores muy juntos. Con dos laterales
+    por fila a menos de D entre sí, sus franjas también se pisan.
+    """
+    if diametro <= 0 or n <= 0 or marco_plantas <= 0:
+        return 0.0
+    laterales = max(1, int(laterales))
+    # con la separación fijada n es real (una línea continua): sin redondear
+    por_lateral = n / laterales if isinstance(n, float) else max(1, n // laterales)
+    circulos = por_lateral * math.pi * (diametro / 2.0) ** 2
+    franja = diametro * marco_plantas
+    un_lateral = min(circulos, franja)
+    total = laterales * un_lateral
+    if laterales > 1:
+        ancho = diametro + (laterales - 1) * min(max(0.0, entre_laterales), diametro)
+        total = min(total, ancho * marco_plantas)
+    return total
+
+
+#: emisores más juntos que esto en el lateral no tienen sentido práctico
+SEPARACION_MINIMA_EMISORES = 0.2
+
+
+def _emisores_minimos(d: DatosAgronomicos, laterales: int, referencia: float,
+                      objetivo: float) -> int:
+    """Los emisores por planta que logran el objetivo con esos laterales; 0 si no hay."""
+    tope = max(1, int(d.marco_plantas / SEPARACION_MINIMA_EMISORES))
+    for por_lateral in range(1, tope + 1):
+        n = por_lateral * laterales
+        area = area_mojada(d.marco_plantas, n, laterales, d.diametro_mojado, d.entre_laterales)
+        if 100.0 * min(area, referencia) / referencia >= objetivo - 1e-9:
+            return n
+    return 0
 
 
 def _aspersion(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
@@ -458,13 +591,31 @@ def _aspersion(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
     r.caudal_emisor = d.q_aspersor
     r.area_mojada = marco
     r.porcentaje_humedecido = 100.0
+    if d.diametro_aspersor > 0:
+        r.espaciamiento_max = fraccion_por_viento(d.viento_ms) * d.diametro_aspersor
+
+
+#: Separación máxima entre aspersores (y entre laterales) como fracción del
+#: diámetro mojado, según el viento medio en las horas de riego. Criterio
+#: orientativo habitual en marco cuadrado o rectangular (Keller y Bliesner;
+#: Tarjuelo): con más viento, más traslape.
+FRACCION_VIENTO = ((2.0, 0.60), (4.0, 0.50), (float("inf"), 0.40))
+
+
+def fraccion_por_viento(viento_ms: float) -> float:
+    for tope, fraccion in FRACCION_VIENTO:
+        if max(0.0, viento_ms) <= tope:
+            return fraccion
+    return FRACCION_VIENTO[-1][1]
 
 
 def _turnos(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
     """Cuántos turnos caben en la jornada y qué caudal pide el más exigente."""
     jornada = max(0.1, d.jornada)
     ciclo = r.tiempo_riego + (d.tiempo_cambio if not d.sistema.es_localizado else 0.0)
-    r.turnos = max(1, int(jornada // ciclo)) if ciclo > 0 else 1
+    r.turnos_que_caben = max(1, int(jornada // ciclo)) if ciclo > 0 else 1
+    fijos = int(getattr(d, "turnos_fijos", 0) or 0)
+    r.turnos = fijos if fijos > 0 else r.turnos_que_caben
     area = max(0.0, d.area_total_ha)
     r.area_por_turno = area / r.turnos if r.turnos else area
     r.caudal_total = r.caudal_ha * area
@@ -472,9 +623,19 @@ def _turnos(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
 
 
 def _intervalo_del_suelo(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
+    """Días que aguanta el suelo entre riegos con la lámina fácilmente aprovechable.
+
+    En riego localizado solo se moja una parte del suelo, así que la reserva es
+    la del volumen mojado: LFA × P (Pizarro; Keller y Bliesner). Hasta la
+    0.82.40 se tomaba la LFA de todo el suelo y el intervalo salía unas tres
+    veces más largo de lo real con un 34 % de área mojada.
+    """
     if not d.suelo.hay_datos or r.necesidades_netas <= 0:
         return
-    r.intervalo_maximo = d.suelo.lamina_neta_maxima() / r.necesidades_netas
+    reserva = d.suelo.lamina_neta_maxima()
+    if d.sistema.es_localizado and r.porcentaje_humedecido > 0:
+        reserva *= min(1.0, r.porcentaje_humedecido / 100.0)
+    r.intervalo_maximo = reserva / r.necesidades_netas
 
 
 def _alertas(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
@@ -498,15 +659,31 @@ def _alertas(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
             if d.referencia_humedecido != "sombreada"
             else "de la superficie sombreada"
         )
+        if r.emisores_minimos:
+            remedio = (f"Harían falta {r.emisores_minimos} emisores por planta, u otra "
+                       "combinación")
+        else:
+            remedio = ("Con un lateral por fila no se llega ni juntando los emisores: la "
+                       "franja mojada es más estrecha que lo pedido. Hace falta otro lateral "
+                       "por fila o emisores de mayor diámetro mojado")
         r.alertas.append(
             f"Solo se humedece el {r.porcentaje_humedecido:.0f}% {sobre}, por debajo "
             f"del {r.objetivo_humedecido:.0f}% que se recomienda en "
-            f"{d.sistema.etiqueta}. Harían falta {r.emisores_minimos} emisores por "
-            "planta, o emisores de mayor diámetro mojado. En cultivos de marco "
-            "ancho conviene comprobar si su criterio mide el porcentaje sobre el "
-            "marco o sobre la copa."
+            f"{d.sistema.etiqueta}. {remedio}: el botón «Opciones para mojar más» las "
+            "compara. En cultivos de marco ancho conviene comprobar si su criterio mide "
+            "el porcentaje sobre el marco o sobre la copa."
         )
     else:
+        if r.espaciamiento_max > 0:
+            mayor = max(d.marco_aspersores, d.marco_lateral)
+            if mayor > r.espaciamiento_max + 1e-6:
+                r.alertas.append(
+                    f"El marco de {d.marco_aspersores:g} × {d.marco_lateral:g} m pasa de la "
+                    f"separación máxima con viento de {d.viento_ms:g} m/s: "
+                    f"{fraccion_por_viento(d.viento_ms) * 100:.0f} % de {d.diametro_aspersor:g} m "
+                    f"de diámetro mojado = {r.espaciamiento_max:.1f} m. Faltará traslape y "
+                    "bajará la uniformidad: acerque los aspersores o use uno de más alcance."
+                )
         ib = d.suelo.infiltracion_basica
         if ib > 0 and r.pluviometria > ib:
             r.alertas.append(
@@ -519,6 +696,14 @@ def _alertas(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
                 f"La pluviometría ({r.pluviometria:.1f} mm/h) roza la infiltración "
                 f"básica ({ib:.1f} mm/h): en pendiente ya puede haber escorrentía."
             )
+
+    fijos = int(getattr(d, "turnos_fijos", 0) or 0)
+    if fijos > r.turnos_que_caben:
+        ciclo = r.tiempo_riego + (d.tiempo_cambio if not d.sistema.es_localizado else 0.0)
+        r.alertas.append(
+            f"Los {fijos} turnos fijados piden {fijos * ciclo:.1f} h y la jornada son "
+            f"{jornada:g} h: caben {r.turnos_que_caben}. Alargue la jornada o reparta en "
+            "menos turnos.")
 
     if r.intervalo_maximo > 0 and d.intervalo > r.intervalo_maximo:
         r.alertas.append(
@@ -553,7 +738,336 @@ def parametros_de_dibujo(r: ResultadoAgronomico) -> Dict[str, float]:
         "q_emisor": round(r.caudal_emisor, 3),
         "separacion_emisores": round(r.separacion_emisores, 3),
         "separacion_laterales": round(r.separacion_laterales, 3),
+        "laterales_por_linea": int(r.laterales_por_fila or 1),
+        "entre_laterales": round(r.entre_laterales, 3),
     }
+
+
+# ---------------------------------------------------------------------------
+# Resumen ordenado: el cuadro del diseño agronómico
+# ---------------------------------------------------------------------------
+
+#: (concepto, valor, unidad)
+Fila = Tuple[str, str, str]
+
+
+@dataclass
+class SeccionResumen:
+    titulo: str
+    filas: List[Fila]
+
+
+def _n(valor: float, decimales: int = 2) -> str:
+    return f"{valor:,.{decimales}f}"
+
+
+def velocidad_aplicacion(d: "DatosAgronomicos", r: "ResultadoAgronomico") -> float:
+    """mm/h: lo que el sistema echa sobre la superficie de cada planta (o del
+    marco del aspersor). Es la pluviometría del riego localizado."""
+    if not d.sistema.es_localizado:
+        return r.pluviometria
+    return r.caudal_planta / max(1e-9, d.area_por_planta)
+
+
+def solape_bulbos(diametro: float, separacion: float) -> float:
+    """Solape entre los bulbos de dos emisores seguidos, % del radio.
+
+    Es el «a» de Pizarro: Se = r·(2 − a/100). 0 si no se tocan."""
+    if diametro <= 0 or separacion <= 0:
+        return 0.0
+    radio = diametro / 2.0
+    return max(0.0, 100.0 * (2.0 - separacion / radio))
+
+
+def resumen(r: "ResultadoAgronomico", emisor=None, lateral: str = "",
+            subunidades: int = 0, compacto: bool = False) -> List[SeccionResumen]:
+    """El diseño agronómico en bloques, como el cuadro que va en el plano.
+
+    `emisor`: el del catálogo (da k, x, presiones y CV); `lateral`: el texto
+    de la tubería lateral; `subunidades`: cuántas hay dibujadas. `compacto`
+    deja fuera lo que en el plano sobra (dosis, coeficientes intermedios).
+    """
+    d = getattr(r, "datos", None)
+    if r is None or d is None or not getattr(r, "ok", False):
+        return []
+    loc = d.sistema.es_localizado
+    secciones: List[SeccionResumen] = []
+
+    # --- proyecto y cultivo --------------------------------------------------
+    filas: List[Fila] = [("Área del proyecto", _n(d.area_total_ha), "ha")]
+    if d.cultivo:
+        filas.append(("Cultivo", d.cultivo, ""))
+    filas += [
+        ("Separación entre plantas", f"{d.marco_plantas:g}", "m"),
+        ("Separación entre hileras", f"{d.marco_filas:g}", "m"),
+        ("Superficie por planta", _n(d.area_por_planta), "m²"),
+        ("Plantas por hectárea", _n(d.plantas_por_ha, 0), "pl/ha"),
+    ]
+    secciones.append(SeccionResumen("Proyecto y cultivo", filas))
+
+    # --- necesidades de agua ------------------------------------------------
+    filas = [
+        ("Evapotranspiración de referencia (ETo)", _n(d.eto), "mm/día"),
+        ("Coeficiente de cultivo (Kc)", f"{d.kc:.2f}", ""),
+        ("Evapotranspiración del cultivo (ETc)", _n(r.etc), "mm/día"),
+    ]
+    if loc:
+        filas += [("Coeficiente de localización (Kl)", f"{r.kl:.3f}", ""),
+                  ("ETc localizada", _n(r.etc_localizada), "mm/día")]
+    filas += [
+        ("Precipitación efectiva", _n(d.precipitacion_efectiva), "mm/día"),
+        ("Lámina neta de riego", _n(r.necesidades_netas), "mm/día"),
+        ("Pérdidas por percolación (1 − Ea)",
+         f"{(1.0 - max(0.0, min(1.0, d.eficiencia_aplicacion))) * 100:.0f}", "%"),
+        ("Requerimiento de lavado", f"{r.fraccion_lavado * 100:.1f}", "%"),
+        ("Coeficiente de uniformidad (CU)", f"{d.cu * 100:.0f}", "%"),
+    ]
+    if r.coef_k > 0:
+        filas.append(("Coeficiente K = máx(1 − Ea; LR)", f"{r.coef_k * 100:.1f}", "%"))
+    else:
+        filas.append(("Eficiencia de riego", f"{r.eficiencia * 100:.0f}", "%"))
+    filas.append(("Lámina bruta a reponer", _n(r.necesidades_totales), "mm/día"))
+    secciones.append(SeccionResumen("Necesidades de agua (mes de diseño)", filas))
+
+    # --- suelo -----------------------------------------------------------------
+    suelo = d.suelo
+    if suelo.hay_datos or suelo.nombre or suelo.infiltracion_basica > 0:
+        filas = []
+        if suelo.nombre:
+            filas.append(("Tipo de suelo", suelo.nombre, ""))
+        if suelo.hay_datos:
+            filas += [
+                ("Capacidad de campo (CC)", f"{suelo.capacidad_campo:g}", "% vol."),
+                ("Punto de marchitez (PMP)", f"{suelo.punto_marchitez:g}", "% vol."),
+                ("Profundidad efectiva de raíces", f"{suelo.profundidad_raices:g}", "m"),
+                ("Agotamiento permisible", f"{suelo.agotamiento * 100:.0f}", "%"),
+                ("Lámina fácilmente aprovechable", _n(suelo.lamina_neta_maxima(), 1), "mm"),
+            ]
+            if r.intervalo_maximo > 0:
+                filas.append(("Frecuencia de riego máxima", _n(r.intervalo_maximo, 1), "días"))
+        if suelo.infiltracion_basica > 0:
+            filas.append(("Infiltración básica", f"{suelo.infiltracion_basica:g}", "mm/h"))
+        secciones.append(SeccionResumen("Suelo", filas))
+
+    # --- características agronómicas ---------------------------------------
+    if loc:
+        n = r.emisores_por_planta
+        filas = [
+            ("Caudal del emisor", f"{r.caudal_emisor:g}", "L/h"),
+            ("Diámetro mojado del emisor", f"{d.diametro_mojado:g}", "m"),
+            ("Separación entre emisores", f"{r.separacion_emisores:g}", "m"),
+            ("Solape entre bulbos", f"{solape_bulbos(d.diametro_mojado, r.separacion_emisores):.0f}",
+             "% del radio"),
+            ("Área mojada por emisor", _n(r.area_mojada / max(1e-9, n)), "m²"),
+            ("Área mojada por planta", _n(r.area_mojada), "m²"),
+            ("Porcentaje de superficie mojada", f"{r.porcentaje_humedecido:.0f}", "%"),
+            ("Porcentaje exigido", f"{r.objetivo_humedecido:.0f}", "%"),
+            ("Emisores por planta", formato_emisores(n), "und."),
+            ("Emisores mínimos por planta", f"{r.emisores_minimos}", "und."),
+            ("Laterales por hilera", f"{r.laterales_por_fila}", "und."),
+            ("Separación entre laterales", f"{r.separacion_laterales:g}", "m"),
+        ]
+        if r.laterales_por_fila > 1:
+            filas.append(("Entre los dos laterales de la hilera", f"{r.entre_laterales:g}", "m"))
+        filas.append(("Caudal por planta", _n(r.caudal_planta, 1), "L/h"))
+        if not compacto:
+            filas += [("Dosis por planta y día", _n(r.dosis_diaria_planta, 1), "L"),
+                      ("Dosis por planta y riego", _n(r.dosis_por_riego, 1), "L")]
+    else:
+        filas = [
+            ("Caudal del aspersor", f"{d.q_aspersor:g}", "L/h"),
+            ("Separación entre aspersores", f"{d.marco_aspersores:g}", "m"),
+            ("Separación entre laterales", f"{d.marco_lateral:g}", "m"),
+        ]
+        if d.diametro_aspersor > 0:
+            filas.append(("Diámetro mojado", f"{d.diametro_aspersor:g}", "m"))
+        if r.espaciamiento_max > 0:
+            filas.append(("Separación máxima con el viento", _n(r.espaciamiento_max, 1), "m"))
+    secciones.append(SeccionResumen("Características agronómicas", filas))
+
+    # --- operación ---------------------------------------------------------
+    vel = velocidad_aplicacion(d, r)
+    filas = [
+        ("Frecuencia de riego adoptada", f"{d.intervalo:g}", "días"),
+        ("Lámina total por riego", _n(r.lamina_por_riego), "mm"),
+        ("Tiempo de riego", _n(r.tiempo_riego), "h"),
+        ("Número de turnos", f"{r.turnos}"
+         + (" (fijados)" if int(getattr(d, "turnos_fijos", 0) or 0) > 0 else ""), "und."),
+        ("Tiempo total de riego por día", _n(r.tiempo_riego * r.turnos), "h"),
+        ("Horas de operación diaria", f"{d.jornada:g}", "h"),
+        ("Superficie por turno", _n(r.area_por_turno), "ha"),
+    ]
+    if subunidades > 0:
+        filas.append(("Número de subunidades", f"{subunidades}", "und."))
+    filas += [
+        ("Velocidad de aplicación", _n(vel), "mm/h"),
+        ("Velocidad de aplicación", _n(vel * 10.0), "m³/ha·h"),
+        ("Caudal por hectárea", f"{r.caudal_ha:.3f}", "L/s·ha"),
+        ("Capacidad del sistema (caudal del turno)", _n(r.caudal_por_turno), "L/s"),
+    ]
+    if not compacto:
+        filas.append(("Caudal si riega todo a la vez", _n(r.caudal_total), "L/s"))
+    secciones.append(SeccionResumen("Operación", filas))
+
+    # --- emisor seleccionado ---------------------------------------------------
+    filas = []
+    nombre = getattr(emisor, "nombre", "") or (d.emisor if loc else d.aspersor)
+    if nombre:
+        filas.append(("Emisor", nombre, ""))
+    if emisor is not None:
+        if getattr(emisor, "tiene_curva", False):
+            filas.append(("Caudal", "curva del fabricante", ""))
+        else:
+            filas += [("Coeficiente de descarga (k)", f"{emisor.k:.4g}", ""),
+                      ("Exponente del emisor (x)", f"{emisor.x:.3g}", "")]
+        filas.append(("Rango de presión de trabajo",
+                      f"{emisor.p_min_mca:g} – {emisor.p_max_mca:g}", "m.c.a."))
+        filas.append(("Presión nominal", f"{emisor.p_nom_mca:g}", "m.c.a."))
+        if emisor.cv > 0:
+            filas.append(("Coeficiente de variación (CV)", f"{emisor.cv:.2f}", ""))
+    if lateral:
+        filas.append(("Lateral de riego", lateral, ""))
+    if filas:
+        secciones.append(SeccionResumen("Emisor seleccionado", filas))
+    return secciones
+
+
+def resumen_html(secciones: Sequence[SeccionResumen], letra_pt: float = 0.0,
+                 bordes: bool = False, anchos: Sequence[int] = ()) -> str:
+    """Una tabla con una fila de título por bloque."""
+    import html as _html
+
+    e = _html.escape
+    tam = f"font-family:sans-serif;font-size:{letra_pt:g}pt;" if letra_pt else ""
+    borde = "border:0.5px solid #555;" if bordes else ""
+    celda = f"{borde}padding:1px 3px;{tam}"
+    partes = [f"<table cellspacing='0' cellpadding='2' width='100%' "
+              f"style='border-collapse:collapse;{tam}'>"]
+    for s in secciones:
+        partes.append(f"<tr><td colspan='3' style='{celda}background:#5d7a3a;color:#ffffff'>"
+                      f"<b>{e(s.titulo)}</b></td></tr>")
+        for c, v, u in s.filas:
+            a = [f" width='{x}%'" for x in anchos] if len(anchos) == 3 else ["", "", ""]
+            partes.append(f"<tr><td{a[0]} style='{celda}'>{e(c)}</td>"
+                          f"<td{a[1]} align='right' style='{celda}'><b>{e(v)}</b></td>"
+                          f"<td{a[2]} style='{celda}'>{e(u)}</td></tr>")
+    partes.append("</table>")
+    return "".join(partes)
+
+
+# ---------------------------------------------------------------------------
+# Opciones para mojar más
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class OpcionHumedecido:
+    """Una manera de llegar al porcentaje humedecido, con lo que cuesta."""
+
+    titulo: str
+    laterales_por_fila: int
+    n_emisores: float                # por planta (real con la separación fijada)
+    diametro_mojado: float
+    porcentaje: float
+    cumple: bool
+    separacion_emisores: float       # m en el lateral
+    caudal_planta: float             # L/h
+    tiempo_riego: float              # h
+    caudal_ha: float                 # L/s·ha
+    emisores_ha: float
+    lateral_m_ha: float              # m de lateral por hectárea
+    nota: str = ""
+
+
+def opciones_humedecido(d: DatosAgronomicos) -> List[OpcionHumedecido]:
+    """Lo que hay ahora y las maneras de llegar al objetivo.
+
+    * más emisores en el mismo lateral (hasta que la franja mojada no da más);
+    * dos laterales por fila, cada uno con los emisores que hagan falta;
+    * el diámetro mojado que haría falta con los emisores de ahora, que es
+      cambiar de emisor (más caudal) o de sistema (microaspersión).
+
+    Cada una se calcula entera, con el mismo caudal de emisor: así se ve lo que
+    cuesta en caudal por hectárea, en emisores y en metros de lateral.
+    """
+    from dataclasses import replace
+
+    if not d.sistema.es_localizado:
+        return []
+    salida: List[OpcionHumedecido] = []
+
+    def opcion(titulo, laterales, n, diametro, nota="", separacion=0.0):
+        # las alternativas cuentan emisores enteros por planta; solo «lo de
+        # ahora» conserva la separación elegida
+        dd = replace(d, laterales_por_fila=laterales, n_emisores=int(max(1, round(n))),
+                     diametro_mojado=diametro, separacion_emisores=separacion)
+        r = calcular(dd)
+        n_real = emisores_por_planta(dd)
+        return OpcionHumedecido(
+            titulo=titulo, laterales_por_fila=laterales, n_emisores=n_real,
+            diametro_mojado=diametro, porcentaje=r.porcentaje_humedecido,
+            cumple=r.porcentaje_humedecido >= r.objetivo_humedecido - 1e-9,
+            separacion_emisores=r.separacion_emisores, caudal_planta=r.caudal_planta,
+            tiempo_riego=r.tiempo_riego, caudal_ha=r.caudal_ha,
+            emisores_ha=n_real * d.plantas_por_ha,
+            lateral_m_ha=10000.0 / max(1e-9, d.marco_filas) * laterales, nota=nota)
+
+    actual = _laterales(d)
+    salida.append(opcion("Lo de ahora", actual, d.n_emisores, d.diametro_mojado,
+                         separacion=d.separacion_emisores))
+    referencia = _referencia_humedecido(d)
+    objetivo = objetivo_humedecido(d)
+    for laterales in (1, 2):
+        n = _emisores_minimos(replace(d, laterales_por_fila=laterales), laterales,
+                              referencia, objetivo)
+        texto = "Un lateral por fila" if laterales == 1 else "Dos laterales por fila"
+        if n:
+            ahora = emisores_por_planta(d)
+            cambio = ("más emisores" if n > ahora else "menos emisores" if n < ahora
+                      else "mismos emisores")
+            salida.append(opcion(f"{texto}, {cambio}", laterales, n, d.diametro_mojado))
+        else:
+            tope = max(1, int(d.marco_plantas / SEPARACION_MINIMA_EMISORES)) * laterales
+            mejor = opcion(f"{texto}: no llega", laterales,
+                           min(tope, max(laterales, int(d.marco_plantas / max(0.2, d.diametro_mojado * 0.8)) * laterales)),
+                           d.diametro_mojado,
+                           "ni con los emisores juntos: la franja mojada no da más")
+            salida.append(mejor)
+    diametro = _diametro_necesario(d, actual, emisores_por_planta(d), referencia, objetivo)
+    # solo si de verdad pide un bulbo mayor que el de ahora
+    if diametro and diametro > d.diametro_mojado + 0.05:
+        salida.append(opcion("Emisor que moje más (mismos emisores)", actual,
+                             d.n_emisores, diametro,
+                             f"un bulbo de {diametro:.1f} m: más caudal por emisor o "
+                             "microaspersión; compruébelo con una prueba de campo",
+                             separacion=d.separacion_emisores))
+    # sin repetidos (la de ahora puede ser ya una de las otras)
+    vistos, unicas = set(), []
+    for o in salida:
+        clave = (o.laterales_por_fila, round(o.n_emisores, 2), round(o.diametro_mojado, 2))
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        unicas.append(o)
+    return unicas
+
+
+def _diametro_necesario(d, laterales, n, referencia, objetivo) -> float:
+    """El diámetro mojado que lograría el objetivo con esos emisores; 0 si ninguno ≤ 6 m."""
+    def pct(diametro):
+        a = area_mojada(d.marco_plantas, n, laterales, diametro, d.entre_laterales)
+        return 100.0 * min(a, referencia) / referencia
+
+    if pct(6.0) < objetivo:
+        return 0.0
+    bajo, alto = 0.05, 6.0
+    for _ in range(50):
+        medio = (bajo + alto) / 2
+        if pct(medio) >= objetivo:
+            alto = medio
+        else:
+            bajo = medio
+    return round(alto + 0.05, 1)
 
 
 def emisor_recomendado(catalogo, r: ResultadoAgronomico, tolerancia: float = 0.15):

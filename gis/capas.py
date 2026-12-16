@@ -4,9 +4,9 @@ Tres capas:
 
   red_nodos       (Point)       emisores, uniones, hidrantes, fuente
   red_tramos      (LineString)  laterales, portalaterales, matriz y bombas
-  riego_sectores  (Polygon)     linderos de las unidades de riego
+  riego_sectores  (Polygon)     linderos de las subunidades de riego
 
-Las dos primeras son obligatorias. La de sectores es opcional: sin ella el
+Las dos primeras son obligatorias. La de subunidades es opcional: sin ella el
 plugin trabaja con el largo de lateral fijo del panel, como antes.
 
 Se crean en un GeoPackage dentro de la carpeta del proyecto para que los datos
@@ -80,6 +80,9 @@ CAMPOS_NODOS: List[Tuple[str, str, int, int]] = [
     # banda de presión (bajo mínimo, en rango, sobre máximo)
     ("q_pct", "double", 8, 1),
     ("estado_em", "str", 16, 0),
+    # emisores reales en el nodo: más de uno si se agrupan o en el nodo final
+    # de un lateral equivalente (0.29)
+    ("n_emis", "int", 6, 0),
 ]
 
 CAMPOS_TRAMOS: List[Tuple[str, str, int, int]] = [
@@ -110,6 +113,9 @@ CAMPOS_TRAMOS: List[Tuple[str, str, int, int]] = [
     ("curva", "str", 254, 0),
     ("vel_bomba", "double", 8, 3),
     ("efic_bomba", "double", 6, 3),
+    # factor de Christiansen del lateral equivalente: la pérdida se calcula con
+    # F·L (0.29). Vacío o 1: el caudal sale todo por el final
+    ("f_salidas", "double", 8, 5),
     # resultados
     ("q_ls", "double", 12, 4),
     ("v_ms", "double", 10, 3),
@@ -146,8 +152,8 @@ CAMPOS_CAT_TUBERIAS: List[Tuple[str, str, int, int]] = [
     ("etiqueta", "str", 64, 0),
 ]
 
-#: Las calles que deja la sectorización. Van en su propia capa —y no como un
-#: hueco entre sectores— porque se miden: metros de afirmado, superficie que
+#: Las calles que deja la división en subunidades. Van en su propia capa, y no
+#: como un hueco entre subunidades, porque se miden: metros de afirmado, superficie que
 #: deja de sembrarse, y por dónde puede ir la matriz.
 CAPA_CALLES = "riego_calles"
 
@@ -194,7 +200,93 @@ CAMPOS_SECTORES: List[Tuple[str, str, int, int]] = [
     ("area_ha", "double", 12, 4),
     ("retiro_m", "double", 8, 2),
     ("notas", "str", 200, 0),
+    ("orden", "int", 6, 0),
+    ("lote", "str", 64, 0),
 ]
+
+#: Los fundos: el nivel de arriba. Un fundo se divide en subunidades de riego
+#: sin borrarse, y cada subunidad recuerda en su campo `lote` de qué fundo
+#: salió; los turnos agrupan subunidades.
+CAPA_LOTES = "riego_lotes"
+
+CAMPOS_LOTES: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 24, 0),
+    ("nombre", "str", 64, 0),
+    ("propietario", "str", 96, 0),
+    ("cultivo", "str", 48, 0),
+    ("area_ha", "double", 12, 4),
+    ("notas", "str", 200, 0),
+    ("orden", "int", 6, 0),
+]
+
+
+#: Nombre de cada capa en la leyenda. Desde la 0.59 el plugin habla de
+#: **fundo**, **subunidades de riego** y **turnos**: el polígono que antes era
+#: el «sector» es la subunidad (un portalateral, una válvula) y el «predio o
+#: lote» es el fundo. Las TABLAS del GeoPackage conservan su nombre, así un
+#: proyecto anterior abre igual y uno nuevo es idéntico por dentro; lo que
+#: cambia es lo que se ve. Para encontrar una capa vale cualquiera de los dos
+#: nombres, o la tabla de la que sale (por si el usuario la renombró).
+NOMBRES_VISIBLES = {
+    CAPA_SECTORES: "Subunidades de riego",
+    CAPA_LOTES: "Fundo",
+    "riego_subunidades": "Área regada por portalateral",
+}
+
+
+def nombre_visible(tabla: str) -> str:
+    """El nombre con que una capa del plugin aparece en la leyenda."""
+    return NOMBRES_VISIBLES.get(tabla, tabla)
+
+
+def tabla_de(capa) -> str:
+    """La tabla del GeoPackage de la que sale la capa («» si no viene de uno)."""
+    try:
+        fuente = capa.source() or ""
+    except (AttributeError, RuntimeError):
+        return ""
+    for trozo in fuente.split("|")[1:]:
+        if trozo.lower().startswith("layername="):
+            return trozo.split("=", 1)[1]
+    return ""
+
+
+def es_capa(capa, tabla: str) -> bool:
+    """¿Es `capa` la del plugin que se guarda en `tabla`?
+
+    Por la tabla de la que sale, por el nombre de antes (`riego_lotes`, que no
+    lo usa nadie más) o por el nuevo de la leyenda. Este último es un nombre
+    corriente: un proyecto puede tener su propia capa «Fundo» con el lindero
+    del terreno, y tomarla por la del plugin sería escribir en ella. Por eso el
+    nombre nuevo solo vale si la capa sale de esa misma tabla o, si no sale de
+    ninguna (en memoria), si tiene los campos del plugin.
+
+    Las vistas de resultados también salen de las mismas tablas: quien busca la
+    capa de diseño las descarta antes con `_es_vista_derivada`.
+    """
+    try:
+        nombre = capa.name()
+    except (AttributeError, RuntimeError):
+        return False
+    origen = tabla_de(capa)
+    if origen == tabla or nombre == tabla:
+        return True
+    if nombre != nombre_visible(tabla) or nombre == tabla:
+        return False
+    if origen:
+        return False                      # sale de otra tabla: es otra capa
+    try:
+        en_memoria = capa.providerType() == "memory"
+    except (AttributeError, RuntimeError):
+        en_memoria = False
+    if not en_memoria:
+        return False                      # un shapefile o un CSV del usuario
+    defs = _POR_NOMBRE.get(tabla)
+    try:
+        campos = {f.name() for f in capa.fields()}
+    except (AttributeError, RuntimeError):
+        return False
+    return bool(defs) and {n for n, *_ in defs} <= campos
 
 
 def _fields(defs) -> QgsFields:
@@ -204,24 +296,86 @@ def _fields(defs) -> QgsFields:
     return f
 
 
+#: El área que riega cada portalateral con sus laterales. Se rehace
+#: desde la red: no se dibuja a mano. Lleva el turno para pintarla por turnos.
+CAPA_SUBUNIDADES = "riego_subunidades"
+
+CAMPOS_SUBUNIDADES: List[Tuple[str, str, int, int]] = [
+    ("id", "str", 32, 0),
+    ("nombre", "str", 64, 0),
+    ("sector", "str", 64, 0),
+    ("lote", "str", 64, 0),
+    ("hidrante", "str", 32, 0),
+    ("n_emis", "int", 8, 0),
+    ("q_ls", "double", 12, 3),
+    ("area_ha", "double", 12, 4),
+    ("turno", "str", 24, 0),
+]
+
+
 ESQUEMAS = {
     "nodos": CAMPOS_NODOS,
     "tramos": CAMPOS_TRAMOS,
     "sectores": CAMPOS_SECTORES,
+    "lotes": CAMPOS_LOTES,
 }
+#: Las ventosas y purgas propuestas: una capa en memoria del grupo Resultados.
+CAPA_VENTOSAS = "Ventosas y purgas"
+CAMPOS_VENTOSAS: List[Tuple[str, str, int, int]] = [
+    ("tipo", "str", 12, 0),
+    # 80: «Ventosa combinada (triple efecto) anti-golpe» ya pasa de 40, y con un
+    # texto más largo que el campo la capa en memoria rechaza la entidad entera
+    ("accesorio", "str", 80, 0),
+    # la clase de la ventosa (expulsora, admision_expulsion, combinada): de ella
+    # sale el símbolo, no del texto de «accesorio» (0.121.0)
+    ("clase", "str", 24, 0),
+    ("dn", "str", 10, 0),
+    ("motivo", "str", 100, 0),
+    ("tramo", "str", 24, 0),
+    ("dist_m", "double", 12, 1),
+    ("cota", "double", 12, 2),
+]
+
+CAPA_ALIVIOS = "Válvulas de alivio"
+CAMPOS_ALIVIOS: List[Tuple[str, str, int, int]] = [
+    ("nodo", "str", 24, 0),
+    ("tarado", "double", 10, 1),       # m c.a., presión de apertura
+    ("cota", "double", 10, 2),
+    ("p_marcha", "double", 10, 1),     # la mayor de trabajo del nudo
+    ("p_parada", "double", 10, 1),     # con la red parada, sin la válvula
+    ("rotulo", "str", 40, 0),
+]
+
+CAPA_REGULADORAS = "Reguladoras sugeridas"
+CAMPOS_REGULADORAS: List[Tuple[str, str, int, int]] = [
+    ("subunidad", "str", 32, 0),
+    ("nodo", "str", 24, 0),
+    ("diametro", "str", 12, 0),
+    ("consigna", "double", 10, 1),
+    ("p_llega", "double", 10, 1),
+    ("rebaja", "double", 10, 1),
+    ("q_ls", "double", 12, 3),
+    ("motivo", "str", 80, 0),
+]
+
 _POR_NOMBRE = {
     CAPA_NODOS: CAMPOS_NODOS,
     CAPA_TRAMOS: CAMPOS_TRAMOS,
     CAPA_SECTORES: CAMPOS_SECTORES,
+    CAPA_LOTES: CAMPOS_LOTES,
+    CAPA_SUBUNIDADES: CAMPOS_SUBUNIDADES,
     CAPA_CALLES: CAMPOS_CALLES,
     CAPA_LINEAS_SIEMBRA: CAMPOS_LINEAS_SIEMBRA,
     CAPA_PLANTAS: CAMPOS_PLANTAS,
+    CAPA_VENTOSAS: CAMPOS_VENTOSAS,
+    CAPA_REGULADORAS: CAMPOS_REGULADORAS,
+    CAPA_ALIVIOS: CAMPOS_ALIVIOS,
 }
 
 
 def crear_capa_memoria(nombre: str, geom: str, crs_epsg: int) -> QgsVectorLayer:
     uri = f"{geom}?crs=EPSG:{crs_epsg}"
-    capa = QgsVectorLayer(uri, nombre, "memory")
+    capa = QgsVectorLayer(uri, nombre_visible(nombre), "memory")
     defs = _POR_NOMBRE.get(nombre, CAMPOS_TRAMOS)
     capa.dataProvider().addAttributes([crear_campo(n, t, l, p) for n, t, l, p in defs])
     capa.updateFields()
@@ -249,6 +403,7 @@ def crear_geopackage(
         (CAPA_NODOS, wkb("Point"), CAMPOS_NODOS),
         (CAPA_TRAMOS, wkb("LineString"), CAMPOS_TRAMOS),
         (CAPA_SECTORES, wkb("Polygon"), CAMPOS_SECTORES),
+        (CAPA_LOTES, wkb("Polygon"), CAMPOS_LOTES),
     ]
     for i, (nombre, tipo_wkb, defs) in enumerate(plantillas):
         opciones = QgsVectorFileWriter.SaveVectorOptions()
@@ -289,7 +444,7 @@ def asegurar_capa_calles(
 ) -> Tuple[Optional[QgsVectorLayer], List[str]]:
     """La capa de calles del mismo GeoPackage; se crea la primera vez.
 
-    Se hace igual que la de sectores y por el mismo motivo: un proyecto hecho
+    Se hace igual que la de subunidades y por el mismo motivo: un proyecto hecho
     con una versión anterior no la tiene, y obligar a rehacer las capas por
     añadir una sería desproporcionado.
     """
@@ -302,7 +457,7 @@ def asegurar_capas_de_siembra(
     """Las dos capas del marco de plantación: líneas y plantas.
 
     Van en el mismo GeoPackage que el resto y se crean la primera vez que hacen
-    falta, como la de sectores y la de calles: un proyecto hecho con una versión
+    falta, como la de subunidades y la de calles: un proyecto hecho con una versión
     anterior no las tiene, y obligar a rehacer las capas por añadir dos sería
     desproporcionado.
     """
@@ -319,7 +474,7 @@ def _asegurar_capa(
     ruta_gpkg: str, crs_epsg: int, nombre: str, defs, geom: str = "Polygon"
 ) -> Tuple[Optional[QgsVectorLayer], List[str]]:
     mensajes: List[str] = []
-    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre_visible(nombre), "ogr")
     if capa.isValid():
         return capa, mensajes
     opciones = QgsVectorFileWriter.SaveVectorOptions()
@@ -341,24 +496,64 @@ def _asegurar_capa(
         mensajes.append(f"Error creando la capa {nombre}: {err.errorMessage()}")
         return None, mensajes
     del err
-    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre, "ogr")
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={nombre}", nombre_visible(nombre), "ogr")
     if not capa.isValid():
-        mensajes.append(f"La capa {nombre} se creó pero no se pudo abrir.")
+        mensajes.append(f"La capa {nombre_visible(nombre)} se creó pero no se pudo abrir.")
         return None, mensajes
-    mensajes.append(f"Capa «{nombre}» creada.")
+    mensajes.append(f"Capa «{nombre_visible(nombre)}» creada.")
     return capa, mensajes
+
+
+def asegurar_capa_subunidades(
+    ruta_gpkg: str, crs_epsg: int
+) -> Tuple[Optional[QgsVectorLayer], List[str]]:
+    return _asegurar_capa(ruta_gpkg, crs_epsg, CAPA_SUBUNIDADES, CAMPOS_SUBUNIDADES)
+
+
+def asegurar_capa_lotes(
+    ruta_gpkg: str, crs_epsg: int
+) -> Tuple[Optional[QgsVectorLayer], List[str]]:
+    """La capa de fundos, en el GeoPackage de la red.
+
+    Se crea la primera vez que hace falta, como las de subunidades o calles: un
+    proyecto de una versión anterior no la tiene.
+    """
+    return _asegurar_capa(ruta_gpkg, crs_epsg, CAPA_LOTES, CAMPOS_LOTES)
+
+
+def buscar_capa_por_nombre(nombre: str) -> Optional[QgsVectorLayer]:
+    """La capa de diseño de esa tabla (no una vista de resultados).
+
+    Se reconoce por su nombre de antes, por el de la leyenda o por la tabla del
+    GeoPackage (`es_capa`). Si hay varias, gana la que se llama exactamente así.
+    """
+    candidata = None
+    for capa in QgsProject.instance().mapLayers().values():
+        if not _es_del_diseno(capa) or _es_vista_derivada(capa):
+            continue
+        try:
+            if not es_capa(capa, nombre):
+                continue
+            if capa.name() in (nombre, nombre_visible(nombre)):
+                return capa
+            if candidata is None:
+                candidata = capa
+        except (AttributeError, RuntimeError):
+            continue
+    return candidata
 
 
 def asegurar_capa_sectores(
     ruta_gpkg: str, crs_epsg: int
 ) -> Tuple[Optional[QgsVectorLayer], List[str]]:
-    """Abre la capa de sectores del GeoPackage; la crea si aún no está.
+    """Abre la capa de subunidades del GeoPackage; la crea si aún no está.
 
     Los proyectos hechos con versiones anteriores del plugin no la tienen, así
     que se añade al mismo GeoPackage en vez de obligar a rehacer las capas.
     """
     mensajes: List[str] = []
-    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}", CAPA_SECTORES, "ogr")
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}",
+                          nombre_visible(CAPA_SECTORES), "ogr")
     if capa.isValid():
         return capa, mensajes
 
@@ -378,15 +573,17 @@ def asegurar_capa_sectores(
         opciones,
     )
     if err.hasError():
-        mensajes.append(f"Error creando la capa {CAPA_SECTORES}: {err.errorMessage()}")
+        mensajes.append(f"Error creando la capa {nombre_visible(CAPA_SECTORES)}: "
+                        f"{err.errorMessage()}")
         return None, mensajes
     del err
 
-    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}", CAPA_SECTORES, "ogr")
+    capa = QgsVectorLayer(f"{ruta_gpkg}|layername={CAPA_SECTORES}",
+                          nombre_visible(CAPA_SECTORES), "ogr")
     if not capa.isValid():
-        mensajes.append("La capa de sectores se creó pero no se pudo abrir.")
+        mensajes.append(f"La capa {nombre_visible(CAPA_SECTORES)} se creó pero no se pudo abrir.")
         return None, mensajes
-    mensajes.append(f"Capa «{CAPA_SECTORES}» añadida al GeoPackage.")
+    mensajes.append(f"Capa «{nombre_visible(CAPA_SECTORES)}» añadida al GeoPackage.")
     return capa, mensajes
 
 
@@ -596,7 +793,11 @@ def registrar_catalogo(capas) -> None:
         for capa in nuevas:
             proyecto.addMapLayer(capa)
         return
-    grupo = raiz.findGroup("Catálogo de tuberías")
+    from . import organizar
+
+    grupo = organizar.buscar("catalogos", raiz) or raiz.findGroup("Catálogo de tuberías")
+    if grupo is None:
+        grupo = organizar.asegurar("catalogos", raiz)
     if grupo is None:
         grupo = raiz.insertGroup(len(raiz.children()), "Catálogo de tuberías")
     for capa in nuevas:
@@ -680,12 +881,12 @@ def registrar(
     """Mete en el proyecto las capas que aún no estén, de abajo arriba.
 
     `extra` son capas auxiliares —las calles, por ejemplo— que van al fondo:
-    debajo de los sectores, porque son el suelo sobre el que se dibuja todo lo
+    debajo de las subunidades, porque son el suelo sobre el que se dibuja todo lo
     demás y taparían la red.
     """
     proyecto = QgsProject.instance()
     existentes = {c.name() for c in proyecto.mapLayers().values()}
-    # extra al fondo, luego sectores, tramos encima, nodos arriba del todo
+    # extra al fondo, luego subunidades, tramos encima, nodos arriba del todo
     for capa in list(extra or []) + [sectores, tramos, nodos]:
         if capa is not None and capa.name() not in existentes:
             proyecto.addMapLayer(capa)
@@ -711,7 +912,10 @@ def _es_del_diseno(capa) -> bool:
 #: Los grupos que crea el propio plugin con vistas de las capas de diseño. Tiene
 #: que coincidir con `grupo_resultados.NOMBRE_GRUPO` y `NOMBRE_GRUPO_TURNOS`;
 #: hay una prueba que lo vigila, porque son dos archivos distintos.
-GRUPOS_DERIVADOS = ("Resultados", "Turnos de riego")
+GRUPOS_DERIVADOS = ("Red completa", "Turnos de riego", "Resultados")
+#: El grupo del panel Presentación (capas en memoria hechas de la red).
+GRUPOS_PRESENTACION = ("Presentación",)
+PROPIEDAD_PRESENTACION = "agroft_hidraulica/presentacion"
 
 
 def _es_vista_derivada(capa) -> bool:
@@ -731,10 +935,15 @@ def _es_vista_derivada(capa) -> bool:
     except (RuntimeError, AttributeError):
         pass
     try:
+        if capa.customProperty(PROPIEDAD_PRESENTACION):
+            return True
+    except (RuntimeError, AttributeError, TypeError):
+        pass
+    try:
         nodo = QgsProject.instance().layerTreeRoot().findLayer(capa.id())
         while nodo is not None:
             nombre = getattr(nodo, "name", lambda: "")()
-            if nombre in GRUPOS_DERIVADOS:
+            if nombre in GRUPOS_DERIVADOS or nombre in GRUPOS_PRESENTACION:
                 return True
             nodo = nodo.parent()
     except (RuntimeError, AttributeError, TypeError):
@@ -770,7 +979,7 @@ def buscar_capas() -> Tuple[Optional[QgsVectorLayer], Optional[QgsVectorLayer]]:
 
 
 def buscar_capa_sectores() -> Optional[QgsVectorLayer]:
-    """Localiza la capa de sectores de riego en el proyecto abierto."""
+    """Localiza la capa de subunidades de riego en el proyecto abierto."""
     proyecto = QgsProject.instance()
     candidata = None
     for capa in proyecto.mapLayers().values():
@@ -778,8 +987,11 @@ def buscar_capa_sectores() -> Optional[QgsVectorLayer]:
             continue
         if capa.geometryType() != GEOM_POLIGONO:
             continue
-        if capa.name() == CAPA_SECTORES:
+        if es_capa(capa, CAPA_SECTORES):
             return capa
+        # el fundo y el área regada tienen la misma firma: no son subunidades
+        if es_capa(capa, CAPA_LOTES) or es_capa(capa, CAPA_SUBUNIDADES):
+            continue
         nombres = {f.name() for f in capa.fields()}
         if {"id", "nombre", "area_ha"} <= nombres and candidata is None:
             candidata = capa

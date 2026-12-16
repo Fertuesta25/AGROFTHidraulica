@@ -291,6 +291,93 @@ def punto_mas_cercano_en(polilinea: Sequence[Punto], p: Punto) -> Tuple[Punto, f
     return mejor, dist
 
 
+def salidas_por_linea(
+    polilinea: Sequence[Punto],
+    separacion: float,
+    por_linea: int = 1,
+    entre: float = 1.0,
+) -> List[Tuple[float, Punto]]:
+    """Salidas de un portalateral con varios laterales por línea de cultivo.
+
+    Las líneas de cultivo van cada `separacion`, la primera a media separación
+    del inicio. De cada línea salen `por_linea` laterales separados `entre`
+    metros, centrados en la línea: con dos laterales a 2 m, uno va 1 m antes de
+    la línea y otro 1 m después. Cada lateral tiene su propia salida en el
+    portalateral. Las que caerían fuera del portalateral se omiten.
+    """
+    lineas = puntos_espaciados(polilinea, separacion, primero_a_mitad=True)
+    por_linea = max(1, int(por_linea or 1))
+    if por_linea == 1:
+        return lineas
+    total = longitud(polilinea)
+    salida: List[Tuple[float, Punto]] = []
+    for s, _p in lineas:
+        for i in range(por_linea):
+            si = s + (i - (por_linea - 1) / 2.0) * entre
+            if -1e-9 <= si <= total + 1e-9:
+                si = min(max(si, 0.0), total)
+                if salida and abs(si - salida[-1][0]) < 1e-6:
+                    continue
+                salida.append((si, interpolar(polilinea, si)))
+    salida.sort(key=lambda t: t[0])
+    return salida
+
+
+def abscisa_en(polilinea: Sequence[Punto], p: Punto) -> float:
+    """Distancia medida a lo largo de la polilínea hasta su punto más cercano a p."""
+    if len(polilinea) < 2:
+        return 0.0
+    mejor_d, mejor_s, acum = float("inf"), 0.0, 0.0
+    for i in range(len(polilinea) - 1):
+        a, b = polilinea[i], polilinea[i + 1]
+        q, d = proyectar_en_segmento(p, a, b)
+        if d < mejor_d - 1e-12:
+            mejor_d, mejor_s = d, acum + distancia(a, q)
+        acum += distancia(a, b)
+    return mejor_s
+
+
+def es_cerrada(polilinea: Sequence[Punto], eps: float = 1e-6) -> bool:
+    return len(polilinea) >= 4 and distancia(polilinea[0], polilinea[-1]) <= eps
+
+
+def camino_por_anillo(polilinea: Sequence[Punto], s0: float, s1: float) -> List[Punto]:
+    """Los vértices de la polilínea que hay entre las abscisas s0 y s1.
+
+    Es lo que hace falta para que una subunidad siga el borde de su vecina: los
+    dos clics se enganchan al borde y lo de en medio se copia, vértice a
+    vértice. En un anillo cerrado se va por el lado más corto; en una línea
+    abierta, en el sentido que toque. No incluye los extremos.
+    """
+    if len(polilinea) < 2 or abs(s1 - s0) < 1e-9:
+        return []
+    acum = [0.0]
+    for i in range(len(polilinea) - 1):
+        acum.append(acum[-1] + distancia(polilinea[i], polilinea[i + 1]))
+    total = acum[-1]
+    cerrada = es_cerrada(polilinea)
+    vertices = list(zip(acum, polilinea))
+    if cerrada:
+        vertices = vertices[:-1]          # el último repite al primero
+
+    def entre(a, b):
+        """Vértices con abscisa estrictamente entre a y b, de a hacia b."""
+        if a < b:
+            return [q for s, q in vertices if a + 1e-9 < s < b - 1e-9]
+        return [q for s, q in reversed(vertices) if b + 1e-9 < s < a - 1e-9]
+
+    if not cerrada:
+        return entre(s0, s1)
+    adelante = (s1 - s0) % total
+    if adelante <= total - adelante:
+        if s0 <= s1:
+            return entre(s0, s1)
+        return entre(s0, total + 1.0) + entre(-1.0, s1)
+    if s1 <= s0:
+        return entre(s0, s1)
+    return entre(s0, -1.0) + entre(total + 1.0, s1)
+
+
 def corte_segmentos(a1: Punto, a2: Punto, b1: Punto, b2: Punto) -> Optional[Punto]:
     """Punto donde se cruzan los segmentos a1-a2 y b1-b2, o None.
 
@@ -358,6 +445,16 @@ def trasladar(polilinea: Sequence[Punto], dx: float, dy: float) -> List[Punto]:
     return [(x + dx, y + dy) for x, y in polilinea]
 
 
+def partir_en(polilinea: Sequence[Punto], s: float) -> Tuple[List[Punto], List[Punto]]:
+    """(trozo hasta `s`, trozo desde `s`): las dos partes comparten el punto de corte."""
+    total = longitud(polilinea)
+    s = min(max(s, 0.0), total)
+    antes = recortar(polilinea, s)
+    invertida = [tuple(p) for p in reversed(polilinea)]
+    despues = [tuple(p) for p in reversed(recortar(invertida, total - s))]
+    return antes, despues
+
+
 def recortar(polilinea: Sequence[Punto], s_max: float) -> List[Punto]:
     """Trozo inicial de la polilínea, de longitud `s_max`."""
     if s_max <= 0 or len(polilinea) < 2:
@@ -378,7 +475,7 @@ def recortar(polilinea: Sequence[Punto], s_max: float) -> List[Punto]:
 
 
 # ---------------------------------------------------------------------------
-# Polígonos: sectores de riego
+# Polígonos: subunidades de riego
 # ---------------------------------------------------------------------------
 
 
@@ -414,7 +511,7 @@ def punto_en_anillo(punto: Punto, anillo: Anillo) -> bool:
 
 @dataclass
 class Poligono:
-    """Sector de riego: anillo exterior y, si los hay, huecos."""
+    """Subunidad de riego: anillo exterior y, si los hay, huecos."""
 
     exterior: List[Punto]
     huecos: List[List[Punto]] = field(default_factory=list)
@@ -463,13 +560,13 @@ def alcance_dentro(
     maximo: float,
     margen: float = 0.0,
 ) -> float:
-    """Cuánto se puede avanzar desde `origen` en `direccion` sin salir del sector.
+    """Cuánto se puede avanzar desde `origen` en `direccion` sin salir de la subunidad.
 
     Devuelve 0 si el rayo arranca fuera. El resultado nunca pasa de `maximo` y
     se le descuenta `margen` (el retiro que se quiere dejar contra el lindero).
 
     El origen suele estar justo sobre el borde —el caso normal es un
-    portalateral trazado por el lindero del sector—, así que la pertenencia se
+    portalateral trazado por el lindero de la subunidad—, así que la pertenencia se
     comprueba un poco más adelante, ya dentro del rayo, y no en el propio
     origen, donde el resultado sería ambiguo.
     """
@@ -487,7 +584,7 @@ def alcance_dentro(
 def recortar_al_poligono(
     polilinea: Sequence[Punto], poligono: Poligono, margen: float = 0.0
 ) -> List[Punto]:
-    """Parte de la polilínea que queda dentro del sector, desde el primer punto."""
+    """Parte de la polilínea que queda dentro de la subunidad, desde el primer punto."""
     if len(polilinea) < 2 or not poligono.valido():
         return [tuple(p) for p in polilinea]
     total = longitud(polilinea)

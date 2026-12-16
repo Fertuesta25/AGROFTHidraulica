@@ -21,7 +21,9 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from . import hidraulica as hyd
-from .red import TIPOS_FUENTE, ModoEmisor, Nodo, Red, TipoNodo
+from .red import TIPOS_FUENTE, ModoEmisor, Nodo, Red, TipoNodo, factor_locales
+from .i18n import tr
+from .i18n import tr
 
 
 class RedNoRamificada(Exception):
@@ -61,11 +63,14 @@ def calcular_metricas(red: Red, res: "ResultadoSolver" = None) -> "ResultadoSolv
     if res is None:
         res = ResultadoSolver(convergio=True, iteraciones=0, error_max_lh=0.0, mensajes=[])
 
+    from .emisores import perfil_laterales_equivalentes, presion_minima, presion_maxima
+
+    perfil_laterales_equivalentes(red)
     consumos = [n for n in red.nodos.values() if n.es_consumo and n.presion is not None]
     if consumos:
-        critico = min(consumos, key=lambda n: n.presion)
-        res.presion_min = critico.presion
-        res.presion_max = max(n.presion for n in consumos)
+        critico = min(consumos, key=presion_minima)
+        res.presion_min = presion_minima(critico)
+        res.presion_max = max(presion_maxima(n) for n in consumos)
         res.nodo_critico = critico.id
 
     res.caudal_total_m3s = sum(
@@ -89,7 +94,7 @@ def calcular_metricas(red: Red, res: "ResultadoSolver" = None) -> "ResultadoSolv
         negativos = sum(
             1 for n in red.nodos.values() if n.presion is not None and n.presion < 0
         )
-        aviso = f"{negativos} nodo(s) con presión negativa: la red no alcanza a abastecerse."
+        aviso = tr("{negativos} nodo(s) con presión negativa: la red no alcanza a abastecerse.").format(negativos=negativos)
         if aviso not in res.mensajes:
             res.mensajes.append(aviso)
 
@@ -116,8 +121,7 @@ def calcular_metricas(red: Red, res: "ResultadoSolver" = None) -> "ResultadoSolv
     if bajos:
         peor = min(bajos, key=lambda n: n.presion)
         aviso = (
-            f"{len(bajos)} emisor(es) por debajo de su presión mínima; el peor es "
-            f"{peor.id} con {peor.presion:.1f} m (mínimo {peor.emisor.p_min_mca:.1f} m)."
+            tr("{len_bajos} emisor(es) por debajo de su presión mínima; el peor es {peor_id} con {peor_presion:.1f} m (mínimo {peor_emisor_p_min:.1f} m).").format(len_bajos=len(bajos), peor_id=peor.id, peor_presion=peor.presion, peor_emisor_p_min=peor.emisor.p_min_mca)
         )
         if aviso not in res.mensajes:
             res.mensajes.append(aviso)
@@ -172,6 +176,29 @@ def _demanda_nodo(n: Nodo, modo: ModoEmisor) -> float:
     return n.demanda_m3s
 
 
+def perdida_gpv(curva, q_ls: float) -> float:
+    """Pérdida de una GPV a `q_ls` según su curva [(caudal L/s, pérdida m)].
+
+    Lineal entre puntos; fuera de la curva sigue la pendiente del tramo más
+    cercano, que es lo que hace EPANET. Nunca negativa.
+    """
+    pts = sorted((float(q), float(h)) for q, h in (curva or ()))
+    if not pts:
+        return 0.0
+    if len(pts) == 1:
+        return max(0.0, pts[0][1])
+    if q_ls <= pts[0][0]:
+        (q0, h0), (q1, h1) = pts[0], pts[1]
+    elif q_ls >= pts[-1][0]:
+        (q0, h0), (q1, h1) = pts[-2], pts[-1]
+    else:
+        k = next(i for i in range(1, len(pts)) if pts[i][0] >= q_ls)
+        (q0, h0), (q1, h1) = pts[k - 1], pts[k]
+    if q1 == q0:
+        return max(0.0, h1)
+    return max(0.0, h0 + (h1 - h0) * (q_ls - q0) / (q1 - q0))
+
+
 def _perdida_valvula(tramo, q_m3s: float, abajo: Nodo, carga_arriba: float, p) -> float:
     """Pérdida de carga que impone la válvula, en m.
 
@@ -187,11 +214,16 @@ def _perdida_valvula(tramo, q_m3s: float, abajo: Nodo, carga_arriba: float, p) -
     * **PBV** — se come la consigna, sin más.
     * **TCV** — la consigna es el coeficiente K de una pérdida local corriente.
 
-    En PSV, FCV y GPV se calcula como abierta. Una FCV solo puede *recortar* el
+    * **GPV** — pierde lo que diga su curva (caudal L/s, pérdida m) a ese
+      caudal, interpolando entre puntos y, pasado el último, siguiendo la
+      pendiente del último tramo, como EPANET. Es el cabezal que pone
+      «Insertar bomba»: hasta la 0.59.6 aquí se tomaba como abierta y en el
+      cálculo por turnos los filtros no perdían nada. Sin curva, abierta.
+
+    En PSV y FCV se calcula como abierta. Una FCV solo puede *recortar* el
     caudal, y recortarlo obliga a repartir el déficit aguas abajo, que es un
     problema distinto del que resuelve este solver; una PSV estrangula en
-    función de lo que pasa aguas arriba, y una GPV necesita una curva que aquí
-    no se guarda.
+    función de lo que pasa aguas arriba.
     """
     from .red import TipoValvula
 
@@ -207,6 +239,8 @@ def _perdida_valvula(tramo, q_m3s: float, abajo: Nodo, carga_arriba: float, p) -
         return menor + hyd.hf_local(q_m3s, d, tramo.consigna)
     if tipo == TipoValvula.PBV:
         return menor + max(0.0, tramo.consigna)
+    if tipo == TipoValvula.GPV:
+        return menor + perdida_gpv(tramo.curva_valvula, abs(q_m3s) * 1000.0)
     if tipo == TipoValvula.PRV:
         techo = abajo.cota + tramo.consigna
         sin_regular = carga_arriba - menor
@@ -233,11 +267,12 @@ def resolver(
     dependientes de la presión oscila y no converge.
     """
     p = red.parametros
+    hyd.fijar_temperatura_agua(getattr(p, "temperatura_agua", 20.0))
     mensajes: List[str] = []
 
     fuentes = red.fuentes()
     if not fuentes:
-        raise ValueError("La red no tiene fuente: agregue un reservorio o un punto de bombeo.")
+        raise ValueError(tr("La red no tiene fuente: agregue un reservorio o un punto de bombeo."))
 
     red.limpiar_resultados()
 
@@ -254,7 +289,7 @@ def resolver(
     faltantes = set(red.nodos) - cubiertos
     if faltantes:
         mensajes.append(
-            f"{len(faltantes)} nodo(s) no conectados a ninguna fuente quedaron sin calcular."
+            tr("{len_faltantes} nodo(s) no conectados a ninguna fuente quedaron sin calcular.").format(len_faltantes=len(faltantes))
         )
 
     # Dos fuentes en el mismo árbol es el caso de los dos depósitos unidos por
@@ -265,9 +300,7 @@ def resolver(
         otras = [n for n in orden if n != f.id and n in {x.id for x in fuentes}]
         if otras:
             mensajes.append(
-                f"«{f.id}» está unido a otra(s) fuente(s) ({', '.join(otras[:4])}): "
-                "entre dos niveles fijos el caudal lo manda la diferencia de "
-                "cotas, y eso solo lo resuelve EPANET. Aquí saldrá cero."
+                tr("«{f_id}» está unido a otra(s) fuente(s) ({join_otras_4}): entre dos niveles fijos el caudal lo manda la diferencia de cotas, y eso solo lo resuelve EPANET. Aquí saldrá cero.").format(f_id=f.id, join_otras_4=', '.join(otras[:4]))
             )
             break
 
@@ -277,8 +310,8 @@ def resolver(
     }
     if not any(q > 0 for q in demanda.values()):
         mensajes.append(
-            "Ningún nodo consume agua: todos los caudales salen cero. Ponga el "
-            "caudal de los emisores o la demanda de los hidrantes."
+            tr("Ningún nodo consume agua: todos los caudales salen cero. Ponga el "
+            "caudal de los emisores o la demanda de los hidrantes.")
         )
 
     def pase(dem: Dict[str, float]) -> Dict[str, float]:
@@ -338,7 +371,7 @@ def resolver(
                     d = tramo.tuberia.di_m
                     perdida = hyd.hf(
                         q,
-                        tramo.longitud,
+                        tramo.longitud_hidraulica,
                         d,
                         p.metodo_perdida,
                         tramo.tuberia.c_hw,
@@ -350,7 +383,7 @@ def resolver(
                         if tramo.k_local > 0:
                             local = hyd.hf_local(q, d, tramo.k_local)
                         else:
-                            local = continua * p.factor_perdidas_locales
+                            local = continua * factor_locales(p, tramo)
                         perdida = continua + local
                     tramo.caudal_m3s = q
                     tramo.velocidad = hyd.velocidad(q, d)
@@ -361,7 +394,8 @@ def resolver(
                     # las tablas y con un cálculo a mano. Metiéndole el tanto
                     # alzado de accesorios, J deja de cuadrar con nada.
                     tramo.grad_hidraulico = (
-                        1000.0 * continua / tramo.longitud if tramo.longitud else 0.0
+                        1000.0 * continua / tramo.longitud_hidraulica
+                        if tramo.longitud_hidraulica else 0.0
                     )
                 carga[nid] = carga[pid] - perdida
         return carga
@@ -426,10 +460,7 @@ def resolver(
 
     if not convergio and p.modo_emisor == ModoEmisor.EMISOR_PRESION:
         mensajes.append(
-            f"ATENCIÓN: el cálculo no convergió en {max_iter} iteraciones (error "
-            f"{error_max:.3f} L/h). Los resultados NO son fiables. Suele pasar "
-            "cuando la red está muy por debajo de la presión que necesita: "
-            "corrija el diseño y vuelva a calcular."
+            tr("ATENCIÓN: el cálculo no convergió en {max_iter} iteraciones (error {error_max:.3f} L/h). Los resultados NO son fiables. Suele pasar cuando la red está muy por debajo de la presión que necesita: corrija el diseño y vuelva a calcular.").format(max_iter=max_iter, error_max=error_max)
         )
 
     # ---- métricas -------------------------------------------------------

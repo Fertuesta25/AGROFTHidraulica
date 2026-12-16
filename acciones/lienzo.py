@@ -5,6 +5,8 @@ Métodos del plugin: el estado vive en la instancia de `AgroftHidraulica`.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 import math
 
 from qgis.core import QgsPointXY
@@ -18,6 +20,7 @@ from ..gis import topologia as topo_mod
 from ..gui.herramientas import (
     HerramientaSenalar,
 )
+from ..core.i18n import tr
 
 
 class AccionesLienzo:
@@ -30,6 +33,7 @@ class AccionesLienzo:
     def _invalidar_red_señalada(self):
         """La red cambió: hay que releerla para el enganche y el resaltado."""
         self._red_señalada = None
+        self._indice_señalado = None
         self._refrescar_enganche_local()
 
 
@@ -126,10 +130,7 @@ class AccionesLienzo:
             return
         self._crs_avisado = marca
         self.panel.mensaje(
-            f"El proyecto está en {marca[0]} y las capas de la red en {marca[1]}. "
-            "El plugin convierte las coordenadas, así que puede trabajar; pero si "
-            "algo cae donde no toca, ponga el proyecto en el CRS de las capas "
-            "(Proyecto → Propiedades → SRC).",
+            tr("El proyecto está en {marca_0} y las capas de la red en {marca_1}. El plugin convierte las coordenadas, así que puede trabajar; pero si algo cae donde no toca, ponga el proyecto en el CRS de las capas (Proyecto → Propiedades → SRC).").format(marca_0=marca[0], marca_1=marca[1]),
             "aviso",
         )
 
@@ -148,6 +149,7 @@ class AccionesLienzo:
         try:
             factor, aviso = escala_mod.revisar(self.capa_tramos)
         except Exception:  # noqa: BLE001
+            silenciado()
             return
         if not aviso:
             return
@@ -205,6 +207,7 @@ class AccionesLienzo:
             self._soltar()
             return None
         self._red_señalada = None
+        self._indice_señalado = None
         self.herramienta = HerramientaSenalar(
             self.canvas,
             self._tras_dibujar(getattr(self, f"_al_señalar_{clave}")),
@@ -232,11 +235,66 @@ class AccionesLienzo:
                     self.capa_tramos,
                     self.panel.catalogo_emisores,
                     self.panel.leer_parametros(),
+                    catalogo_tuberias=self.panel.catalogo_tuberias,
                 )
             except Exception:  # noqa: BLE001 - el resaltado nunca puede romper
+                silenciado()
                 return None
             self._red_señalada = red
         return self._red_señalada
+
+
+    def _red_para_señalar(self):
+        """La red ya leída al activar la herramienta, o leída ahora.
+
+        Leer la red de las capas es lo que más tarda en una red grande (unos
+        2 s con 15 000 tramos), y la herramienta ya la leyó para el resaltado:
+        al hacer clic se usa esa, en vez de leerla otra vez.
+        """
+        red = getattr(self, "_red_señalada", None)
+        if red is not None:
+            return red
+        red = self._construir_red_laxa()
+        if red is not None:
+            self._red_señalada = red
+        return red
+
+
+    def _arbol_señalado(self, red):
+        """El árbol de la red señalada, hecho una vez: no cambia al moverse."""
+        guardado = getattr(self, "_arbol_guardado", None)
+        if guardado is None or guardado[0] is not red:
+            guardado = self._arbol_guardado = (red, red.arbol())
+        return guardado[1]
+
+
+    def _poner_tuberias_en_cache(self, red, cambios) -> None:
+        """Tras cambiar tuberías, la red guardada se pone al día sin releerla.
+
+        Cambiar el diámetro no mueve nada: ni nodos ni tramos ni geometría. No
+        hace falta tirar la red ni el índice, solo poner la tubería nueva.
+        """
+        if red is None or red is not getattr(self, "_red_señalada", None):
+            self._invalidar_red_señalada()
+            return
+        for tid, tuberia in (cambios or {}).items():
+            tramo = red.tramos.get(tid)
+            if tramo is not None:
+                tramo.tuberia = tuberia
+
+
+    def _tramo_bajo_cursor(self, x, y):
+        """El tramo bajo el cursor, con el índice espacial guardado.
+
+        El resaltado lo pide a cada movimiento del ratón; rehacer el índice de
+        la capa cada vez era casi todo lo que tardaba. Se guarda mientras la
+        herramienta está activa y se tira con la red señalada.
+        """
+        indice = getattr(self, "_indice_señalado", None)
+        if indice is None and vivo(self.capa_tramos):
+            indice = self._indice_señalado = topo_mod.indice_de(self.capa_tramos)
+        return topo_mod.tramo_bajo(self.capa_tramos, (x, y), self._tolerancia_mapa(),
+                                   indice=indice)
 
 
     def _geometria_de(self, ids_tramos):
@@ -258,7 +316,7 @@ class AccionesLienzo:
 
     def _resaltar_borrar(self, x, y):
         """El lateral entero que se va a borrar."""
-        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), self._tolerancia_mapa())
+        f = self._tramo_bajo_cursor(x, y)
         red = self._red_en_cache()
         if f is None or red is None:
             return None
@@ -266,7 +324,7 @@ class AccionesLienzo:
 
 
     def _resaltar_invertir(self, x, y):
-        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), self._tolerancia_mapa())
+        f = self._tramo_bajo_cursor(x, y)
         return None if f is None else self._geometria_de([str(f["id"])])
 
 
@@ -279,7 +337,7 @@ class AccionesLienzo:
         además un rombo alrededor: es la diferencia entre «corto por aquí» y
         «corto exactamente en esto».
         """
-        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), self._tolerancia_mapa())
+        f = self._tramo_bajo_cursor(x, y)
         if f is None:
             return None
         partes = self._geometria_de([str(f["id"])])
@@ -307,7 +365,7 @@ class AccionesLienzo:
 
     def _resaltar_perfil(self, x, y):
         """La ruta desde la fuente hasta el tramo señalado."""
-        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), self._tolerancia_mapa())
+        f = self._tramo_bajo_cursor(x, y)
         red = self._red_en_cache()
         if f is None or red is None:
             return None
@@ -328,7 +386,8 @@ class AccionesLienzo:
     def _tramo_en(self, x: float, y: float):
         """(feature, id) del tramo bajo el punto, o (None, None) con aviso."""
         tol = self._tolerancia_mapa()
-        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), tol)
+        indice = getattr(self, "_indice_señalado", None)
+        f = topo_mod.tramo_bajo(self.capa_tramos, (x, y), tol, indice=indice)
         if f is None:
             self.panel.mensaje(self._por_que_no_hay_tramo((x, y), tol), "aviso")
             return None, None
@@ -343,7 +402,7 @@ class AccionesLienzo:
         comparten sistema de coordenadas. Son cosas muy distintas y el mensaje
         de antes valía igual para las dos, que es como no decir nada.
         """
-        base = "No hay ninguna tubería bajo el clic."
+        base = tr("No hay ninguna tubería bajo el clic.")
         try:
             cerca, dist = topo_mod.mas_cercano_con_distancia(
                 self.capa_tramos, punto, linea=True
@@ -351,10 +410,9 @@ class AccionesLienzo:
         except Exception:  # noqa: BLE001 - un aviso nunca puede fallar
             cerca, dist = None, None
         if cerca is None or dist is None:
-            return base + " La capa de tramos no tiene ninguna tubería dibujada."
+            return base + tr(" La capa de tramos no tiene ninguna tubería dibujada.")
         base += (
-            f" La más cercana ({cerca['id']}) está a {dist:,.2f} m y la "
-            f"tolerancia del clic es {tolerancia:,.2f} m."
+            tr(" La más cercana ({cerca_id}) está a {dist:,.2f} m y la tolerancia del clic es {tolerancia:,.2f} m.").format(cerca_id=cerca['id'], dist=dist, tolerancia=tolerancia)
         )
         if dist > max(100.0, tolerancia * 1000):
             lienzo, red = self._crs_lienzo(), self._crs_red()
@@ -364,12 +422,10 @@ class AccionesLienzo:
                 codigos = None
             if codigos and codigos[0] != codigos[1]:
                 base += (
-                    f" Esa distancia es disparatada: el proyecto está en "
-                    f"{codigos[0]} y las capas en {codigos[1]}. Ponga el proyecto "
-                    "en el CRS de las capas (Proyecto → Propiedades → SRC)."
+                    tr(" Esa distancia es disparatada: el proyecto está en {codigos_0} y las capas en {codigos_1}. Ponga el proyecto en el CRS de las capas (Proyecto → Propiedades → SRC).").format(codigos_0=codigos[0], codigos_1=codigos[1])
                 )
             else:
-                base += " Esa distancia es disparatada: revise dónde está dibujada la red."
+                base += tr(" Esa distancia es disparatada: revise dónde está dibujada la red.")
         else:
-            base += " Acérquese un poco más o haga clic más cerca de la línea."
+            base += tr(" Acérquese un poco más o haga clic más cerca de la línea.")
         return base

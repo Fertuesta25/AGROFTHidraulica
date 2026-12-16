@@ -6,7 +6,7 @@ Tuberías, válvulas y tanques; emisores y modelos de demanda; criterios de dime
 
 ## Catálogo de tuberías
 
-El catálogo trae **413 diámetros** de norma, en cuatro familias, y se elige
+El catálogo trae **424 diámetros**, en cinco familias, y se elige
 material y **clase de presión** antes del diámetro. El desplegable de diámetros
 y el dimensionamiento automático se quedan dentro de la clase elegida: no tiene
 sentido que el plugin proponga una PN 25 cuando lo que hay comprado es PN 10.
@@ -17,6 +17,9 @@ sentido que el plugin proponga una PN 25 cuando lo que hay comprado es PN 10.
 | **PE 80** | NTP-ISO 4427:2008 | PN 3.2 a PN 25 | DN 16 a 500 mm |
 | **PE 100** | NTP-ISO 4427:2008 | PN 4 a PN 25 | DN 16 a 500 mm |
 | **PE riego** | — | PN 2.5 y PN 4 | 12 a 40 mm |
+| **Rivulis Hydro PC** | ficha del fabricante | 35, 40, 45 y 47 mil (3.0 o 3.5 bar) | 12, 16, 17 y 20 mm |
+| **Rivulis T-Tape** | ficha del fabricante | 4 a 15 mil (0.55 a 2.28 bar) | 16, 22, 29 y 35 mm |
+| **Rivulis Ro-Drip** | ficha del fabricante | 5 a 10 mil (0.56 a 1.05 bar) | 16 y 22 mm |
 
 El catálogo vive además **dentro del proyecto**, como tres tablas sin geometría
 del propio GeoPackage (`cat_materiales`, `cat_clases`, `cat_tuberias`): es lo que
@@ -40,6 +43,49 @@ El **PE de riego va aparte y a propósito**. La 4427 es tubería de presión: su
 DN 16 más fino lleva 2 mm de pared y deja 12 mm de paso, mientras que un lateral
 de goteo de 16 mm ronda los 13.8. Mezclarlas daría al lateral 1.8 mm menos de
 diámetro interior del real, que en cien metros de lateral no es un detalle.
+
+La **línea de goteo Rivulis Hydro PC / PCND** sale de su ficha (Latinoamérica,
+31-08-2022): diámetro interior y exterior por espesor de pared, que es la
+clase, y la presión máxima de trabajo, que depende de él (3.0 bar con 35 mil,
+3.5 bar con más). Los goteros de esa ficha están en el catálogo de emisores,
+como autocompensantes: Hydro PC de 1.05, 1.2, 1.6, 2.2 y 3.6 L/h e Hydro PCND
+de 1.05 a 3.75 L/h, con su presión mínima (0.6 o 0.75 bar) y 3.5 bar de
+máxima. La ficha no da presión nominal ni CV: se tomó 1 bar y 0.03. Tampoco
+modela el plugin el cierre anti-drenante del PCND por debajo de 1 m.
+
+Como comprobación, con pared de 40 mil, terreno plano, Darcy-Weisbach,
+goteros integrados y el 55 % de la banda de presión para el lateral, el largo
+máximo que calcula el plugin cae a menos de un 11 % del que publica la ficha
+(por ejemplo, 16 mm y 1.6 L/h cada 30 cm: 155 m frente a 148 m; cada metro:
+357 m frente a 385 m). Una prueba lo vigila.
+
+Las **cintas Rivulis T-Tape y Ro-Drip** salen de sus fichas en inglés (las
+265 filas de las tablas de desempeño, rollos cortos incluidos; las mangueras de
+cabecera, que no llevan goteros, no). Cada producto, «508-20-500», dice la serie
+y el diámetro (5 = 16 mm), la pared en mil (08), la separación entre goteros en
+cm (20) y el caudal por 100 m a 0.55 bar (500 L/h); una prueba comprueba que el
+código y las columnas digan lo mismo en las 265.
+
+- **Como tubería lateral**, una por marca, diámetro y pared, con la presión
+  máxima de la tabla de cada ficha. La ficha da el diámetro nominal y no el
+  interior: en una cinta el nominal es el interior, y así se tomó (16, 22, 29 y
+  35 mm); el exterior es ese más dos paredes. En el metrado, el rollo más común
+  de cada diámetro y pared.
+- **Como gotero**, uno por marca, serie y caudal (125), con las separaciones que
+  se fabrican de esa serie y ese caudal: «Rivulis T-Tape 508 (16 mm) 0.75 L/h»
+  viene cada 10, 15, 20, 25, 30 y 40 cm. Presión nominal 0.55 bar, mínima 0.30
+  y máxima la de su pared. Son goteros no compensados: k y x salen por mínimos
+  cuadrados de la tabla de caudal a 0.55, 0.80 y 1.00 bar de cada ficha (x
+  entre 0.42 y 0.66: baja cuando sube el caudal); los caudales que la tabla no
+  trae toman el x interpolado entre sus vecinos. La ficha no da el CV: se tomó
+  0.03, como en la Hydro PC.
+
+El largo máximo que da el plugin para una cinta sale entre un 40 y un 55 %
+menor que el de la ficha. No es un error de la transcripción sino de criterio:
+la ficha da el largo con el 90 % de uniformidad de emisión del lateral solo; el
+plugin admite el 10 % de variación de caudal en toda la subunidad y le deja al
+lateral el 55 % de ella (el resto es del portalateral). Con «Reparto lateral»
+en 100 % la diferencia se acorta, pero el plugin sigue del lado seguro.
 
 ### Cómo se verificó la transcripción
 
@@ -206,8 +252,8 @@ Madrid un 30 %.
 
 Aquí eso no es un detalle cartográfico. La pérdida de carga va con la
 **longitud** y la dosis con la **superficie**, así que una conducción «de
-2000 m» dibujada en 3857 sobre Tarapoto mide **1987 m** en el campo y los
-sectores salen un 1.3 % de más — sin que nada parezca mal. Desde la 0.13.8 se
+2000 m» dibujada en 3857 sobre Tarapoto mide **1987 m** en el campo y las
+subunidades salen un 1.3 % de más — sin que nada parezca mal. Desde la 0.13.8 se
 avisa al activar una herramienta y al verificar la red, con la cuenta hecha y
 proponiendo la zona UTM que corresponde.
 
@@ -329,7 +375,7 @@ usuario se topaba con ello.
 
 ## Modelo de emisor
 
-Seleccionable por proyecto en la pestaña *Proyecto*:
+Seleccionable por proyecto en *Parámetros del proyecto* (sección Modelo hidráulico):
 
 - **Demanda fija** — cada emisor consume su caudal nominal. Rápido, para
   predimensionar.
@@ -342,6 +388,114 @@ Los goteros autocompensantes (x ≈ 0) entregan su caudal nominal por encima de
 q = q_nom·√(P/p_min). EPANET no modela la autocompensación, así que en el .INP
 esos emisores van con su caudal nominal como **demanda fija** y el plugin lo
 avisa en un solo mensaje agrupado.
+
+### Añadir o modificar un emisor
+
+El catálogo de emisores se edita en *Parámetros del proyecto* → Catálogos →
+**Emisores…**, o con el botón **Editar…** junto al emisor del lateral (el
+botón **q-H…** abre lo mismo, en la pestaña de la curva). A la izquierda está
+la lista: **Nuevo** añade uno con datos de partida, **Duplicar** copia el
+elegido (lo más rápido para otra boquilla de la misma familia) y **Quitar** lo
+borra, salvo que haya emisores dibujados con él: esos se cambian antes con
+*Configurar emisores*.
+
+En **Datos y ecuación** van el nombre, el tipo, el caudal y las presiones
+mínima, nominal y máxima, el radio de mojado, el CV de fabricación y el costo.
+La **ecuación** se escribe tal como viene en la ficha:
+
+| Se escribe | Se entiende |
+|---|---|
+| `q = 0.68·H^0.5`, `0,68*h^0,5`, `q=2.1 P**0.48`, `Q = 1.2·H^(0.46)` | k y x |
+| `0.95·√H` | x = 0.5 |
+| `2.0` | autocompensante, x = 0 |
+
+Debajo se eligen las unidades en que viene: el caudal en L/h, L/s, m3/h o gph
+y la presión en m.c.a., bar, kPa, psi o kgf/cm². El plugin la pasa a L/h y
+m.c.a. y enseña el k y el x resultantes, que también se pueden tocar a mano.
+Una ficha con q = 0.72·P^0.46 en bar queda como q = 0.247·H^0.46 en metros.
+*Caudal nominal con la ecuación* pone como nominal lo que da la ecuación a la
+presión nominal, y si no casan se avisa.
+
+Al guardar, lo cambiado llega a lo ya dibujado, en un solo Ctrl+Z: un emisor
+renombrado cambia de nombre en `red_nodos`, y uno con otro caudal o presión
+nominal se los pasa a sus nodos, conservando cuántos emisores agrupa cada uno.
+
+### La curva del fabricante
+
+La raíz cuadrada de arriba es una suposición. Desde la 0.30 cada emisor del
+catálogo puede llevar su **curva presión-caudal** medida, en la pestaña
+**Curva del fabricante** del mismo diálogo. Se pega la tabla de la ficha
+técnica (de **un** emisor, admite coma decimal, tabulador o punto y coma),
+diciendo antes en qué unidades viene, y se ve dibujada contra la ecuación y
+contra la banda de presión. *Ajustar a la curva* saca de sus puntos el k y el
+x de la ecuación, por mínimos cuadrados en logaritmos, con su R².
+
+Con curva, el caudal sale de ella en todo el plugin: el solver interno, el
+reparto PDA, el dimensionado del lateral y la revisión de subunidades.
+
+- Entre dos puntos se interpola en línea recta.
+- Por debajo del primero, el emisor se trata como un orificio (q ∝ √H).
+- Por encima del último, se prolonga con el exponente de su último tramo.
+- El exponente x que usa la tolerancia de presión es el **local** de la
+  curva a la presión nominal: casi 0 en un autocompensante que regula, 0.5 o
+  más en uno que no.
+
+El diálogo dice entre qué presiones regula la curva (±5 % del nominal) y deja
+pasar ese rango a la banda del emisor con un botón.
+
+EPANET solo conoce q = k·H^x, así que con curvas el reparto del caudal lo hace
+el plugin, como cuando los emisores tienen mínimos distintos: EPANET resuelve
+la red con demandas y el plugin las corrige con la curva hasta que dejan de
+cambiar. El .INP exportado lleva la fórmula y lo avisa. La curva se guarda en
+el catálogo del proyecto, dentro del .qgz.
+
+## Lateral equivalente
+
+En una finca grande, un nodo por gotero son decenas de miles de nodos: QGIS se
+vuelve lento al dibujar, al guardar y al calcular. En el panel Diseño, con la
+herramienta Lateral o Portalateral, *Modelo del lateral* ofrece **Lateral
+equivalente**: cada lateral es un solo tramo, que sigue el dibujo hasta el
+último emisor, con un nodo al final que lleva todos sus emisores.
+
+La pérdida se calcula con la **longitud hidráulica F·L**, donde F es el factor
+de Christiansen de ese lateral. F se calcula sumando tramo a tramo, así que
+vale con el primer emisor a media separación, con un lateral recortado contra
+el lindero o con separaciones irregulares, y coincide con la fórmula de
+Christiansen y Jensen-Fratini en el caso regular. Con Hazen-Williams la pérdida
+es una potencia fija del caudal (m = 1.852) y F sale exacto. Con Darcy-Weisbach
+no hay un m fijo, porque el factor de fricción cambia con el Reynolds a lo largo
+del lateral: F se calcula sumando con la fórmula real y el caudal nominal (en un
+lateral de 13.6 mm con 100 goteros de 2 L/h el exponente efectivo ronda 1.98, y
+suponer 1.75 dejaba la presión final 6 cm más alta). La longitud real sigue siendo
+la del dibujo, que es la que va al metrado. El factor se guarda en el campo
+`f_salidas` del tramo, y el número de emisores en `n_emis` del nodo.
+
+Contra el mismo lateral con un nodo por emisor:
+
+- con demanda fija la presión al final es **la misma** (dentro de milímetros);
+- con emisores que dependen de la presión, difiere unos centímetros (2 con
+  Hazen-Williams, 4 a 5 con Darcy-Weisbach) y el caudal total en menos de un 3 %;
+- en una subunidad de 9 000 emisores, el modelo pasa de 9 121 nodos a 181 y
+  generar y calcular se hacen de 0,7 s a 0,04 s, con la misma presión mínima y
+  el mismo caudal.
+
+La presión que da el modelo es la del final del lateral. Por eso, después de
+calcular se reconstruye el **perfil de presiones** a lo largo de cada lateral
+equivalente, con salida uniforme y cota lineal entre sus extremos:
+
+    P(x) = H_entrada − z(x) − hf·(1 − (1 − x)^(m+1))
+
+(con Darcy-Weisbach, la fracción de pérdida acumulada se suma con la fórmula
+real en vez de usar el exponente)
+
+En un lateral que baja, la presión mínima queda a mitad de camino y no al
+final: el estado del emisor, la presión mínima del resumen y la columna *P mín
+lat.* de la tabla de emisores usan ese mínimo. Las tablas, la uniformidad de
+emisión y el metrado cuentan los emisores reales del nodo, no uno.
+
+Lo que se pierde es el detalle emisor a emisor en el mapa. Para una subunidad con
+mucho desnivel dentro del lateral, o para revisar un lateral concreto, use
+*Un nodo por emisor*.
 
 ## Modelo de demanda: DDA y PDA
 
@@ -360,6 +514,31 @@ Con PDA, EPANET usa la misma física que el solver interno: la fórmula de Wagne
 con presión mínima 0, presión requerida = `p_min` del emisor y exponente 0.5 es
 exactamente el modelo interno de un autocompensante fuera de banda. Contrastado
 sobre 400 emisores fuera de banda: coinciden dentro de **0.05 m**.
+
+### Una presión mínima por emisor, no una para toda la red
+
+EPANET fija la presión requerida del PDA una sola vez para toda la red. Si el
+proyecto mezcla emisores con mínimos distintos (goteros de 7 m y
+microaspersores de 10 m, o dos modelos de autocompensante), cualquier valor
+equivoca a alguno: con el mayor, los de mínimo bajo entregan menos de lo que
+darían; con el menor, los de mínimo alto entregan más.
+
+Desde la 0.23, cuando hay mínimos distintos el plugin no usa el PDA de EPANET.
+Usa EPANET para lo que hace mejor, resolver la red con unas demandas dadas, y
+reparte él el caudal con la ley de cada emisor:
+
+1. calcula en DDA con una demanda por consumo, al principio la nominal;
+2. con la presión que sale, cada emisor dice cuánto entregaría de verdad, con
+   su propia presión mínima (la misma ley del solver interno);
+3. corrige la demanda hacia ese caudal y repite, con amortiguación, hasta que
+   ningún emisor cambie más de 0.005 L/h.
+
+Suelen bastar cinco o seis pasadas. En redes ramificadas coincide con el
+solver interno dentro de 0.01 L/h y 0.01 m, y a diferencia de él vale también
+para redes con mallas. El panel dice cuántas pasadas hicieron falta. Con un
+solo mínimo en toda la red se sigue usando el PDA de EPANET, que da lo mismo en
+una sola pasada. El `.inp` exportado lleva la presión mayor, porque EPANET no
+admite otra cosa, y lo avisa.
 
 ### El criterio de convergencia importa
 
@@ -406,9 +585,22 @@ emisores con poca presión. El solver interno no lo tiene.
 | Criterio | Dónde está | Qué hace |
 |---|---|---|
 | Velocidad admisible | `core.dimensionado.por_velocidad` | Menor diámetro comercial con v ≤ v_max |
-| Variación de presión | `core.dimensionado.verificar_lateral` | Christiansen con primera salida a media separación, corrección de Jensen-Fratini y longitud equivalente por conexión del emisor. La "regla del 20%" generalizada al exponente x real: Δp_adm = (Δq/q)/x · p_nom. En emisores autocompensantes (x ≈ 0) el caudal no depende de la presión, así que lo que manda es la banda de regulación: Δp_adm = p_max − p_min |
-| Diámetro económico | `core.dimensionado.por_diametro_economico` | Mínimo costo anual = CRF·(costo·L) + tarifa·kWh/año. Requiere precios cargados en el catálogo |
+| Variación de presión | `core.dimensionado.verificar_lateral` | Christiansen con primera salida a media separación, corrección de Jensen-Fratini y longitud equivalente por conexión del emisor. La "regla del 20%" generalizada al exponente x real: Δp_adm = (Δq/q)/x · p_nom. En emisores autocompensantes (x ≈ 0) el caudal no depende de la presión, así que lo que manda es la banda de regulación: Δp_adm = p_max − p_min. Desde la 0.30 el lateral solo tiene **su parte** (55 % por defecto) y el portalateral el resto; antes el lateral se comparaba con la admisible entera |
+| Diámetro económico | `core.economia.analizar` | Mínimo costo anual = CRF·(costo·L) + tarifa·kWh/año, con la energía contada solo cuando el tramo está en la ruta crítica de cada turno. Requiere precios cargados en el catálogo |
 | Telescópico | `core.dimensionado.dimensionar_portalateral` | Programación dinámica con frente de Pareto sobre (pérdida, costo), con diámetro no creciente aguas abajo y tope de diámetros distintos. Es el **óptimo exacto**, verificado contra enumeración exhaustiva |
+
+## Temperatura del agua
+
+*Parámetros del proyecto → Modelo hidráulico → Temperatura del agua* (20 °C por
+omisión). Darcy-Weisbach calcula el Reynolds con la viscosidad del agua a esa
+temperatura (Vogel para la dinámica, Kell para la densidad): 1.31 mm²/s a
+10 °C, 1.00 a 20 °C y 0.80 a 30 °C. En un lateral, que trabaja con Reynolds
+bajo, el agua de pozo a 10 °C pierde unos pocos por ciento más que a 20 °C, y
+la de un reservorio al sol a 30 °C, menos. La misma viscosidad relativa se
+escribe en «Viscosity» al exportar a EPANET, así que el motor calcula con la
+misma. Hazen-Williams no depende de la temperatura. El golpe de ariete simulado
+usa esta temperatura para la presión de vapor, y la cota de la fuente como
+altitud para la atmosférica.
 
 ## Hasta dónde vale Hazen-Williams
 
@@ -476,6 +668,14 @@ números:
 ## Pérdida de carga: continua, local y gradiente
 
 Un tramo pierde carga por dos motivos, y desde la 0.9.0 se guardan por separado:
+
+**Por omisión, desde la 0.55.0, Darcy-Weisbach y sin pérdidas locales.**
+Darcy-Weisbach (con Swamee-Jain) vale para cualquier diámetro y caudal, mientras
+que Hazen-Williams se sale de su rango en laterales y tuberías chicas, y ahí da
+menos pérdida de la real. Las pérdidas locales se activan en *Proyecto ▸
+Parámetros* con «Incluir pérdidas locales»; el porcentaje sobre la fricción
+solo se puede editar con ellas activadas. Un proyecto guardado conserva lo que
+tenía: el cambio solo afecta a los proyectos nuevos.
 
 | Campo | Qué es |
 |---|---|

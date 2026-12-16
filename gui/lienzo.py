@@ -20,6 +20,33 @@ from qgis.PyQt.QtCore import QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QPainter
 
 from ..compat import buscar_enum
+from ..core.i18n import tr
+
+#: Rampas de color (de lo más bajo a lo más alto) de las mallas: la superficie
+#: de presiones de la subunidad y la topografía en la red matriz.
+RAMPAS = {
+    "viridis": ("Malla · Viridis", ("#440154", "#472d7b", "#3b528b", "#2c728e", "#21918c",
+                                    "#28ae80", "#5ec962", "#addc30", "#fde725")),
+    "espectral": ("Malla · Rojo a azul (rojo = baja)",
+                  ("#d7191c", "#fdae61", "#ffffbf", "#abd9e9", "#2c7bb6")),
+    "magma": ("Malla · Magma", ("#000004", "#51127c", "#b73779", "#fc8961", "#fcfdbf")),
+    "azules": ("Malla · Azules", ("#deebf7", "#9ecae1", "#4292c6", "#08519c", "#08306b")),
+    "terreno": ("Malla · Terreno", ("#1a9850", "#91cf60", "#ffffbf", "#d8b365", "#8c510a")),
+}
+
+
+def color_rampa(tema: str, t: float) -> QColor:
+    """El color de la rampa en t (0 = presión más baja, 1 = más alta)."""
+    paradas = [QColor(c) for c in RAMPAS.get(tema, RAMPAS["viridis"])[1]]
+    t = min(1.0, max(0.0, t))
+    pos = t * (len(paradas) - 1)
+    i = min(int(pos), len(paradas) - 2)
+    f = pos - i
+    a, b = paradas[i], paradas[i + 1]
+    return QColor(round(a.red() + f * (b.red() - a.red())),
+                  round(a.green() + f * (b.green() - a.green())),
+                  round(a.blue() + f * (b.blue() - a.blue())))
+
 
 # --- superficie -------------------------------------------------------------
 FONDO = QColor(255, 255, 255)
@@ -102,4 +129,4 @@ def formatear(valor: float) -> str:
 
 
 def texto_en(pintor, x: float, y: float, ancho: float, texto: str, donde="AlignLeft"):
-    pintor.drawText(QRectF(x, y, ancho, 14), alineacion(donde), texto)
+    pintor.drawText(QRectF(x, y, ancho, 14), alineacion(donde), tr(texto))

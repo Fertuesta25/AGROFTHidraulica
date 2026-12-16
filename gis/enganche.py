@@ -29,8 +29,10 @@ de `QgsSnappingConfig` / `QgsTolerance` a `Qgis`.
 
 from __future__ import annotations
 
+from ..core.registro import silenciado
+
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from qgis.core import QgsProject, QgsSnappingConfig, QgsVectorLayer
 
@@ -60,12 +62,19 @@ def _modo(nombre: str):
     return _anidado(Qgis, "SnappingMode", nombre)
 
 
-def _tipos():
-    """Vértice + segmento, como banderas combinadas."""
+def _tipos(centros: bool = False):
+    """Vértice + segmento (y el centro del segmento), como banderas combinadas.
+
+    El centro del segmento existe desde QGIS 3.12 (`MiddleOfSegmentFlag`) y en
+    QGIS 4 como `Qgis.SnappingType.MiddleOfSegment`; si no está, se omite.
+    """
     from qgis.core import Qgis
 
+    pares = [("VertexFlag", "Vertex"), ("SegmentFlag", "Segment")]
+    if centros:
+        pares.append(("MiddleOfSegmentFlag", "MiddleOfSegment"))
     combinado = None
-    for viejo, nuevo in (("VertexFlag", "Vertex"), ("SegmentFlag", "Segment")):
+    for viejo, nuevo in pares:
         valor = getattr(QgsSnappingConfig, viejo, None)
         if valor is None:
             valor = _anidado(Qgis, "SnappingType", nuevo)
@@ -219,6 +228,11 @@ class Coincidencia:
     #: mira el resto del plugin; `clase` distingue además el cruce, que no es un
     #: punto dibujado por nadie sino donde dos líneas se pisan.
     clase: str = "vertice"
+    #: En qué línea o anillo cayó (índice en `EngancheLocal.lineas`) y a qué
+    #: distancia de su inicio, medida a lo largo. Es lo que permite seguir el
+    #: borde de un sector vecino entre dos clics. -1 si cayó en un punto.
+    anillo: int = -1
+    s: float = 0.0
 
     @property
     def punto(self):
@@ -239,33 +253,87 @@ class EngancheLocal:
     manda el que encuentre algo más cerca—: lo respalda.
     """
 
+    #: ¿Se engancha también al centro de cada segmento? Lo pone el panel.
+    centros = True
+
     def __init__(self):
         self.puntos: List[Tuple[str, Tuple[float, float]]] = []
         self.lineas: List[Tuple[str, List[Tuple[float, float]]]] = []
         self.capas: List[str] = []
 
-    def refrescar(self, capas: Sequence[QgsVectorLayer]) -> None:
-        """Relee la geometría de las capas. Barato: son listas de coordenadas."""
+    #: Tope de elementos que se leen de una capa de referencia (un catastro
+    #: entero no cabe en un enganche que se recorre a cada movimiento del ratón).
+    MAX_REFERENCIA = 20000
+
+    def refrescar(self, capas: Sequence[QgsVectorLayer], extras: Sequence = (),
+                  extension=None, crs_destino=None) -> None:
+        """Relee la geometría de las capas. Barato: son listas de coordenadas.
+
+        `extras` son capas de referencia que no son del plugin (los linderos de
+        las parcelas, los caminos): de ellas se lee solo lo que cae en
+        `extension` y se pasa al SRC del mapa, `crs_destino`.
+        """
         self.puntos = []
         self.lineas = []
         self.capas = []
         for capa in capas:
             if capa is None:
                 continue
-            nombre = capa.name()
-            self.capas.append(nombre)
-            try:
-                for f in capa.getFeatures():
-                    g = f.geometry()
-                    if g is None or g.isEmpty():
-                        continue
-                    for anillo in _coordenadas(g):
-                        if len(anillo) == 1:
-                            self.puntos.append((nombre, anillo[0]))
-                        elif len(anillo) > 1:
-                            self.lineas.append((nombre, anillo))
-            except Exception:  # noqa: BLE001 - una capa ilegible no bloquea el dibujo
+            self._leer(capa, capa.getFeatures)
+        for capa in extras or ():
+            if capa is None:
                 continue
+            self._leer_referencia(capa, extension, crs_destino)
+
+    def _leer_referencia(self, capa, extension, crs_destino) -> None:
+        try:
+            from qgis.core import QgsCoordinateTransform, QgsFeatureRequest, QgsProject
+
+            peticion = QgsFeatureRequest()
+            transformar = None
+            if crs_destino is not None and capa.crs() != crs_destino:
+                transformar = QgsCoordinateTransform(capa.crs(), crs_destino,
+                                                     QgsProject.instance())
+            if extension is not None:
+                caja = extension
+                if transformar is not None:
+                    caja = QgsCoordinateTransform(crs_destino, capa.crs(), QgsProject.instance()) \
+                        .transformBoundingBox(extension)
+                peticion.setFilterRect(caja)
+            peticion.setLimit(self.MAX_REFERENCIA)
+        except Exception:  # noqa: BLE001  una capa rara: sin filtro
+            peticion, transformar = None, None
+
+        def elementos():
+            for f in (capa.getFeatures(peticion) if peticion is not None else capa.getFeatures()):
+                if transformar is not None:
+                    g = f.geometry()
+                    try:
+                        g.transform(transformar)
+                        f.setGeometry(g)
+                    except Exception:  # noqa: BLE001
+                        silenciado()
+                        continue
+                yield f
+
+        self._leer(capa, elementos)
+
+    def _leer(self, capa, origen) -> None:
+        nombre = capa.name()
+        self.capas.append(nombre)
+        try:
+            for f in origen():
+                g = f.geometry()
+                if g is None or g.isEmpty():
+                    continue
+                for anillo in _coordenadas(g):
+                    if len(anillo) == 1:
+                        self.puntos.append((nombre, anillo[0]))
+                    elif len(anillo) > 1:
+                        self.lineas.append((nombre, anillo))
+        except Exception:  # noqa: BLE001 - una capa ilegible no bloquea el dibujo
+            silenciado()
+            return
 
     @property
     def vacio(self) -> bool:
@@ -294,16 +362,40 @@ class EngancheLocal:
         for nombre, q in self.puntos:
             considerar(Coincidencia(q[0], q[1], nombre, True), 0, geo.distancia(p, q))
         cerca: List[Tuple[str, List[Tuple[float, float]]]] = []
-        for nombre, linea in self.lineas:
+        indices: List[int] = []
+        for i, (nombre, linea) in enumerate(self.lineas):
             q, d = geo.vertice_mas_cercano(linea, p)
-            considerar(Coincidencia(q[0], q[1], nombre, True), 0, d)
+            considerar(Coincidencia(q[0], q[1], nombre, True, anillo=i), 0, d)
             q, d = geo.punto_mas_cercano_en(linea, p)
-            considerar(Coincidencia(q[0], q[1], nombre, False, "segmento"), 2, d)
+            considerar(Coincidencia(q[0], q[1], nombre, False, "segmento", anillo=i), 2, d)
             if d <= tolerancia:
                 cerca.append((nombre, linea))
+                indices.append(i)
+        if self.centros:
+            # el centro de cada segmento, solo de las líneas que pasan cerca: un
+            # centro dentro de la tolerancia está en un segmento que también lo está.
+            # Va detrás del cruce: donde coinciden, el cruce es el que pide un nodo
+            for (nombre, linea), indice in zip(cerca, indices):
+                for a, b in zip(linea, linea[1:]):
+                    q = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+                    considerar(Coincidencia(q[0], q[1], nombre, False, "centro", anillo=indice),
+                               1.5, geo.distancia(p, q))
         for nombre, q, d in self._cruces(cerca, p, tolerancia):
             considerar(Coincidencia(q[0], q[1], nombre, False, "cruce"), 1, d)
-        return mejor[2] if mejor is not None else None
+        if mejor is None:
+            return None
+        c = mejor[2]
+        if c.anillo >= 0:
+            c.s = geo.abscisa_en(self.lineas[c.anillo][1], (c.x, c.y))
+        return c
+
+    def camino(self, desde: "Coincidencia", hasta: "Coincidencia") -> List[Tuple[float, float]]:
+        """Vértices del borde entre dos enganches al mismo anillo; [] si no lo son."""
+        if desde is None or hasta is None or desde.anillo < 0 or desde.anillo != hasta.anillo:
+            return []
+        if desde.anillo >= len(self.lineas):
+            return []
+        return geo.camino_por_anillo(self.lineas[desde.anillo][1], desde.s, hasta.s)
 
     @staticmethod
     def _cruces(cerca, p, tolerancia):
@@ -354,6 +446,7 @@ def _coordenadas(geometria) -> List[List[Tuple[float, float]]]:
             try:
                 valor = metodo()
             except Exception:  # noqa: BLE001
+                silenciado()
                 continue
             if not valor:
                 continue
@@ -363,15 +456,97 @@ def _coordenadas(geometria) -> List[List[Tuple[float, float]]]:
                 return [[(valor.x(), valor.y())]]
             return [[(p.x(), p.y()) for p in valor]]
     except Exception:  # noqa: BLE001
+        silenciado()
         return []
     return []
+
+
+#: (lector, escritor) de lo general del autoensamblado; los que una versión de
+#: QGIS no tenga se saltan
+_GENERALES = (
+    ("enabled", "setEnabled"), ("mode", "setMode"), ("tolerance", "setTolerance"),
+    ("units", "setUnits"), ("typeFlag", "setTypeFlag"),
+    ("intersectionSnapping", "setIntersectionSnapping"),
+    ("selfSnapping", "setSelfSnapping"),
+    ("scaleDependencyMode", "setScaleDependencyMode"),
+    ("minimumScale", "setMinimumScale"), ("maximumScale", "setMaximumScale"),
+)
+
+
+class _Instantanea:
+    """La configuración de autoensamblado de antes, guardada sin punteros a capas.
+
+    Guardar la `QgsSnappingConfig` misma no sirve: es una copia por valor, y
+    QGIS solo limpia la del proyecto cuando se quita una capa. Si mientras se
+    dibuja se cierran capas (las de resultados, por ejemplo), la copia guardada
+    se queda con punteros a capas borradas, y con solo pedirle
+    `individualLayerSettings()` Python toca memoria liberada y QGIS se cierra.
+    Por eso se guarda lo general en valores y cada capa por su id.
+    """
+
+    def __init__(self, generales: Dict[str, object], por_capa: Dict[str, object]):
+        self.generales = generales
+        self.por_capa = por_capa
+
+    @classmethod
+    def de(cls, config) -> "_Instantanea":
+        generales: Dict[str, object] = {}
+        for lector, escritor in _GENERALES:
+            if hasattr(config, lector) and hasattr(config, escritor):
+                try:
+                    generales[escritor] = getattr(config, lector)()
+                except Exception:  # noqa: BLE001
+                    silenciado()
+                    pass
+        por_capa: Dict[str, object] = {}
+        try:
+            for capa, ajuste in config.individualLayerSettings().items():
+                try:
+                    por_capa[capa.id()] = ajuste
+                except (AttributeError, RuntimeError):
+                    continue
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        return cls(generales, por_capa)
+
+    def aplicar(self, proyecto, config):
+        """Pone sobre `config` (la vigente del proyecto, ya limpia) lo guardado."""
+        for escritor, valor in self.generales.items():
+            try:
+                getattr(config, escritor)(valor)
+            except Exception:  # noqa: BLE001
+                silenciado()
+                pass
+        for cid, ajuste in self.por_capa.items():
+            capa = proyecto.mapLayer(cid)
+            if utilizable(capa):
+                try:
+                    config.setIndividualLayerSettings(capa, ajuste)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+        # las capas que no estaban antes (las que encendió el plugin, o nuevas)
+        # vuelven apagadas, como quedaban al devolver la configuración entera
+        try:
+            actuales = list(config.individualLayerSettings().items())
+        except (AttributeError, RuntimeError, TypeError):
+            actuales = []
+        for capa, ajuste in actuales:
+            try:
+                if capa.id() in self.por_capa or not utilizable(capa):
+                    continue
+                ajuste.setEnabled(False)
+                config.setIndividualLayerSettings(capa, ajuste)
+            except (AttributeError, RuntimeError, TypeError):
+                continue
+        return config
 
 
 class Enganche:
     """Activa el autoensamblado al dibujar y lo deja como estaba al terminar."""
 
     def __init__(self):
-        self._previo: Optional[QgsSnappingConfig] = None
+        #: Lo que había antes de activar, en datos propios (ver `_Instantanea`).
+        self._previo: Optional["_Instantanea"] = None
         self.ultimo_modo: str = ""
 
     @property
@@ -385,6 +560,7 @@ class Enganche:
         capas: Sequence[QgsVectorLayer],
         tolerancia: float = TOLERANCIA_PX,
         todas_las_capas: bool = False,
+        centros: bool = False,
     ) -> List[str]:
         """Enciende el enganche sobre `capas`. Devuelve los avisos que haya."""
         descartadas = [c for c in (capas or []) if c is not None and not utilizable(c)]
@@ -399,7 +575,7 @@ class Enganche:
             return []
         proyecto = QgsProject.instance()
 
-        tipos = _tipos()
+        tipos = _tipos(centros)
         unidades = _unidades_pixeles()
         if tipos is None or unidades is None:
             return [
@@ -410,7 +586,7 @@ class Enganche:
         try:
             # snappingConfig() devuelve por valor: dos llamadas, dos copias
             if self._previo is None:
-                self._previo = proyecto.snappingConfig()
+                self._previo = _Instantanea.de(proyecto.snappingConfig())
             config = proyecto.snappingConfig()
         except Exception as exc:  # noqa: BLE001
             return [
@@ -526,9 +702,12 @@ class Enganche:
             return
         anterior, self._previo = self._previo, None
         try:
-            _purgar(anterior)
-            QgsProject.instance().setSnappingConfig(anterior)
+            proyecto = QgsProject.instance()
+            config = anterior.aplicar(proyecto, proyecto.snappingConfig())
+            _purgar(config)
+            proyecto.setSnappingConfig(config)
         except Exception:  # noqa: BLE001 - nunca debe impedir cerrar el plugin
+            silenciado()
             pass
 
     def descripcion(self, capas: Sequence[QgsVectorLayer], tolerancia: float) -> str:

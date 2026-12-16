@@ -634,7 +634,7 @@ class TestVariosSectores(unittest.TestCase):
                          primera_linea=0.25, primera_planta=0.25)
         res = self._sembrar(self._lotes(6, lado=100.0), continua=False, opciones=op)
         self.assertEqual(res.plantas, 0)
-        self.assertTrue(any("sectores" in m for m in res.mensajes))
+        self.assertTrue(any("subunidades" in m for m in res.mensajes))
 
 
 @unittest.skipUnless(HAY_SHAPELY, "shapely no está instalado")

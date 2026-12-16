@@ -25,6 +25,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import hidraulica as hyd
 from .catalogo import CatalogoTuberias, Emisor, Tuberia
 from .red import ParametrosProyecto, Red, TipoNodo
+from .i18n import tr
+from .i18n import tr
 
 
 # ---------------------------------------------------------------------------
@@ -87,15 +89,14 @@ def aviso_metodo_perdida(
         return ""
     motivos = hyd.motivos_fuera_de_rango_hw(q_m3s, tuberia.di_m)
     porque = f" ({'; '.join(motivos)})" if motivos else ""
-    lado = "MENOS" if desvio < 0 else "más"
+    lado = tr("MENOS") if desvio < 0 else tr("más")
     return (
-        f"Hazen-Williams se queda fuera de su rango en esta tubería{porque}: da un "
-        f"{abs(desvio) * 100:.0f}% {lado} de pérdida que Darcy-Weisbach. "
+        tr("Hazen-Williams se queda fuera de su rango en esta tubería{porque}: da un {abs_desvio_100:.0f}% {lado} de pérdida que Darcy-Weisbach. ").format(porque=porque, abs_desvio_100=abs(desvio) * 100, lado=lado)
         + (
-            "Subestimar la pérdida en un lateral es subestimar la presión de "
-            "entrada. Cambie el método a Darcy-Weisbach en el panel."
+            tr("Subestimar la pérdida en un lateral es subestimar la presión de "
+            "entrada. Cambie el método a Darcy-Weisbach en el panel.")
             if desvio < 0
-            else "Cambie el método a Darcy-Weisbach en el panel."
+            else tr("Cambie el método a Darcy-Weisbach en el panel.")
         )
     )
 
@@ -108,16 +109,21 @@ def verificar_lateral(
     pendiente_pct: float = 0.0,
     parametros: Optional[ParametrosProyecto] = None,
     conexion: str = "on_line",
+    reparto_lateral: Optional[float] = None,
 ) -> ResultadoLateral:
     """Comprueba un lateral con el método de Christiansen.
 
     `pendiente_pct` positivo = el lateral sube en el sentido del flujo.
+
+    Al lateral le toca solo su parte de la variación admisible de la
+    subunidad (`reparto_lateral`, el 55 % por defecto); el resto es del
+    portalateral. Hasta la 0.29 el lateral se comparaba con la admisible
+    entera mientras el portalateral recibía el 45 %, así que entre los dos
+    podían gastar el 145 % de lo permitido.
     """
     p = parametros or ParametrosProyecto()
     longitud = n_emisores * separacion
     q_total = emisor.q_nom_m3s * n_emisores
-    m = 2.0 if p.metodo_perdida == "DW" else 1.852
-
     hf_lineal = hyd.hf(
         q_total, longitud, tuberia.di_m, p.metodo_perdida, tuberia.c_hw, tuberia.rug_mm
     )
@@ -135,14 +141,21 @@ def verificar_lateral(
         )
         * n_emisores
     )
-    f = hyd.factor_christiansen(n_emisores, m, primera_a_mitad=True)
+    # el mismo F que el lateral equivalente de la red: cerrado con
+    # Hazen-Williams, tramo a tramo con Darcy-Weisbach
+    f = hyd.factor_christiansen_metodo(n_emisores, longitud, q_total, tuberia.di_m,
+                                       p.metodo_perdida, tuberia.c_hw, tuberia.rug_mm,
+                                       primera_a_mitad=True)
     hf_total = (hf_lineal + hf_conex) * f
 
     dz = longitud * pendiente_pct / 100.0
     dh_total = hf_total + dz
-    dh_adm = hyd.presion_admisible_20pct(
+    reparto = reparto_lateral if reparto_lateral is not None else getattr(
+        p, "reparto_lateral", 0.55)
+    reparto = min(1.0, max(0.05, reparto or 0.55))
+    dh_adm = reparto * hyd.presion_admisible_20pct(
         emisor.p_nom_mca,
-        emisor.x,
+        emisor.exponente_local(),
         p.tolerancia_caudal,
         emisor.p_min_mca,
         emisor.p_max_mca,
@@ -162,16 +175,14 @@ def verificar_lateral(
     cumple = dh_total <= dh_adm
     if not cumple:
         mensajes.append(
-            f"Variación de carga {dh_total:.2f} m supera la admisible "
-            f"{dh_adm:.2f} m ({100 * dh_total / dh_adm - 100:.0f}% por encima)."
+            tr("Variación de carga {dh_total:.2f} m supera la admisible del lateral, {dh_adm:.2f} m (el {reparto:.0%} de la de la subunidad; {x100_dh_total_dh_ad:.0f}% por encima).").format(dh_total=dh_total, dh_adm=dh_adm, reparto=reparto, x100_dh_total_dh_ad=100 * dh_total / dh_adm - 100)
         )
     v = tuberia.velocidad(q_total)
     if v > p.v_max:
-        mensajes.append(f"Velocidad {v:.2f} m/s supera el máximo {p.v_max:.2f} m/s.")
+        mensajes.append(tr("Velocidad {v:.2f} m/s supera el máximo {p_v_max:.2f} m/s.").format(v=v, p_v_max=p.v_max))
     if presion_min < emisor.p_min_mca:
         mensajes.append(
-            f"Presión mínima {presion_min:.1f} m por debajo del mínimo del emisor "
-            f"({emisor.p_min_mca:.1f} m)."
+            tr("Presión mínima {presion_min:.1f} m por debajo del mínimo del emisor ({emisor_p_min_mca:.1f} m).").format(presion_min=presion_min, emisor_p_min_mca=emisor.p_min_mca)
         )
     aviso = aviso_metodo_perdida(q_total, tuberia, p.metodo_perdida)
     if aviso:
@@ -218,12 +229,12 @@ def dimensionar_lateral(
     if ultimo is None:
         return ResultadoLateral(
             None, n_emisores, n_emisores * separacion, 0, 0, 0, 0, 0, False, 0, 0, 0, 0,
-            ["El catálogo no tiene diámetros del material solicitado."],
+            [tr("El catálogo no tiene diámetros del material solicitado.")],
         )
     ultimo.mensajes.insert(
         0,
-        "Ningún diámetro del catálogo cumple. Reduzca el número de emisores por "
-        "lateral, alimente por el centro o suba de material.",
+        tr("Ningún diámetro del catálogo cumple. Reduzca el número de emisores por "
+        "lateral, alimente por el centro o suba de material."),
     )
     return ultimo
 
@@ -235,6 +246,7 @@ def longitud_maxima_lateral(
     pendiente_pct: float = 0.0,
     parametros: Optional[ParametrosProyecto] = None,
     n_max: int = 2000,
+    reparto_lateral: Optional[float] = None,
 ) -> Tuple[int, float]:
     """Número máximo de emisores (y longitud) que admite un lateral dado.
 
@@ -242,11 +254,16 @@ def longitud_maxima_lateral(
     """
     p = parametros or ParametrosProyecto()
     lo, hi = 1, n_max
-    if not verificar_lateral(emisor, 1, separacion, tuberia, pendiente_pct, p).cumple:
+
+    def cumple(n):
+        return verificar_lateral(emisor, n, separacion, tuberia, pendiente_pct, p,
+                                 reparto_lateral=reparto_lateral).cumple
+
+    if not cumple(1):
         return 0, 0.0
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if verificar_lateral(emisor, mid, separacion, tuberia, pendiente_pct, p).cumple:
+        if cumple(mid):
             lo = mid
         else:
             hi = mid - 1
@@ -389,7 +406,7 @@ def dimensionar_portalateral(
     material: Optional[str] = "PVC",
     telescopico: bool = True,
     max_diametros: int = 3,
-    max_frente: int = 1200,
+    max_frente: int = 400,
     pn_bar: Optional[float] = None,
 ) -> ResultadoTelescopico:
     """Asigna diámetros al portalateral.
@@ -418,7 +435,7 @@ def dimensionar_portalateral(
     if not candidatas:
         return ResultadoTelescopico(
             False, [], 0, dz_total, dz_total, dh_admisible, 0, 0,
-            ["El catálogo no tiene diámetros del material solicitado."],
+            [tr("El catálogo no tiene diámetros del material solicitado.")],
         )
 
     hay_costos = any(t.costo > 0 for t in candidatas)
@@ -441,7 +458,7 @@ def dimensionar_portalateral(
                 )
         return ResultadoTelescopico(
             False, [], 0, dz_total, 0, dh_admisible, 0, 0,
-            ["Ningún diámetro único del catálogo cumple; pruebe la opción telescópica."]
+            [tr("Ningún diámetro único del catálogo cumple; pruebe la opción telescópica.")]
             + _diagnostico_infactible(segs, candidatas, dh_admisible, dz_total, p),
         )
 
@@ -449,13 +466,11 @@ def dimensionar_portalateral(
         return ResultadoTelescopico(
             False, [], 0, dz_total, dz_total, dh_admisible, 0, 0,
             [
-                f"El portalateral sube {dz_total:.2f} m y la carga admisible es de "
-                f"{dh_admisible:.2f} m: el desnivel por sí solo ya la consume, sin "
-                "contar la pérdida por fricción.",
-                "Trace el portalateral siguiendo la curva de nivel (los laterales "
+                tr("El portalateral sube {dz_total:.2f} m y la carga admisible es de {dh_admisible:.2f} m: el desnivel por sí solo ya la consume, sin contar la pérdida por fricción.").format(dz_total=dz_total, dh_admisible=dh_admisible),
+                tr("Trace el portalateral siguiendo la curva de nivel (los laterales "
                 "son los que deben ir a favor de la pendiente), aliméntelo desde el "
                 "punto más alto, o instale un regulador de presión por subunidad y "
-                "suba la carga admisible.",
+                "suba la carga admisible."),
             ],
         )
 
@@ -464,38 +479,96 @@ def dimensionar_portalateral(
     n_seg = len(segs)
     n_dia = len(candidatas)
 
+    # pérdidas y costos de cada segmento con cada diámetro, una sola vez; None
+    # donde el diámetro no cumple la velocidad
+    hf_ij: List[List[Optional[float]]] = []
+    c_ij: List[List[Optional[float]]] = []
+    for s in segs:
+        fila_h, fila_c = [], []
+        for tub in candidatas:
+            if tub.velocidad(s.caudal_m3s) > p.v_max:
+                fila_h.append(None)
+                fila_c.append(None)
+            else:
+                fila_h.append(_hf_seg(s, tub, p.metodo_perdida))
+                fila_c.append(costo_seg(s, tub))
+        hf_ij.append(fila_h)
+        c_ij.append(fila_c)
+
+    # Cotas de lo que falta por recorrer, para podar. Sin ellas, con salidas
+    # cada 2 m (60 segmentos) el frente crecía hasta cientos de etiquetas por
+    # estado y el portalateral tardaba casi un minuto en dibujarse. Una etiqueta
+    # que ni con el mejor diámetro en todo lo que queda cabe en la carga, o que
+    # ni con el más barato baja del mejor diseño ya conocido, no puede acabar
+    # en la solución: quitarla no cambia el óptimo.
+    h_resto = [0.0] * (n_seg + 1)
+    c_resto = [0.0] * (n_seg + 1)
+    for i in range(n_seg - 1, -1, -1):
+        hs = [h for h in hf_ij[i] if h is not None]
+        cs = [c for c in c_ij[i] if c is not None]
+        h_resto[i] = h_resto[i + 1] + (min(hs) if hs else float("inf"))
+        c_resto[i] = c_resto[i + 1] + (min(cs) if cs else float("inf"))
+
+    # el mejor diámetro único es un diseño válido: su costo es la cota superior
+    cota_costo = float("inf")
+    for j in range(n_dia):
+        if all(hf_ij[i][j] is not None for i in range(n_seg)):
+            h_tot = sum(hf_ij[i][j] for i in range(n_seg))
+            if h_tot <= presupuesto:
+                cota_costo = min(cota_costo, sum(c_ij[i][j] for i in range(n_seg)))
+    # y una cota mucho mejor: la solución de la relajación lagrangiana, que
+    # casi siempre es ya el óptimo o se le queda muy cerca. Con ella la poda
+    # por costo quita casi todo el frente
+    lagr = _telescopico_lagrange(hf_ij, c_ij, presupuesto, max_diametros)
+    if lagr is not None:
+        cota_costo = min(cota_costo, lagr[1])
+    holgura = 1e-9 * max(1.0, abs(cota_costo)) if cota_costo < float("inf") else 0.0
+    #: Tope de trabajo del frente exacto. Si se pasa (portalaterales de
+    #: cientos de salidas con muchos diámetros), vale la solución lagrangiana,
+    #: que cumple la carga y la velocidad y está dentro de lo que se ve en obra.
+    trabajo_max = 1_500_000
+    trabajo = 0
+
     # frente[i][j] = lista de etiquetas no dominadas al fijar el diámetro j en el segmento i
     frente: List[List[List[Tuple[float, float, int, Tuple]]]] = [
         [[] for _ in range(n_dia)] for _ in range(n_seg)
     ]
 
-    for j, tub in enumerate(candidatas):
-        s = segs[0]
-        if tub.velocidad(s.caudal_m3s) > p.v_max:
+    for j in range(n_dia):
+        h = hf_ij[0][j]
+        if h is None or h + h_resto[1] > presupuesto:
             continue
-        h = _hf_seg(s, tub, p.metodo_perdida)
-        if h > presupuesto:
+        c = c_ij[0][j]
+        if c + c_resto[1] > cota_costo + holgura:
             continue
-        frente[0][j].append((h, costo_seg(s, tub), 1, (None, None)))
+        frente[0][j].append((h, c, 1, (None, None)))
 
     for i in range(1, n_seg):
-        s = segs[i]
-        for j, tub in enumerate(candidatas):
-            if tub.velocidad(s.caudal_m3s) > p.v_max:
+        h_falta, c_falta = h_resto[i + 1], c_resto[i + 1]
+        for j in range(n_dia):
+            h_j = hf_ij[i][j]
+            if h_j is None:
                 continue
-            h_j = _hf_seg(s, tub, p.metodo_perdida)
-            c_j = costo_seg(s, tub)
+            c_j = c_ij[i][j]
             bruto: List[Tuple[float, float, int, Tuple]] = []
             for jp in range(j, n_dia):          # no creciente: jp >= j
+                cambia = 1 if jp != j else 0
+                trabajo += len(frente[i - 1][jp]) + 1
                 for k, (h_ac, c_ac, ndist, _bp) in enumerate(frente[i - 1][jp]):
                     nuevo_h = h_ac + h_j
-                    if nuevo_h > presupuesto:
+                    if nuevo_h + h_falta > presupuesto:
                         continue
-                    nuevo_n = ndist + (1 if jp != j else 0)
+                    nuevo_n = ndist + cambia
                     if nuevo_n > max_diametros:
                         continue
-                    bruto.append((nuevo_h, c_ac + c_j, nuevo_n, (jp, k)))
+                    nuevo_c = c_ac + c_j
+                    if nuevo_c + c_falta > cota_costo + holgura:
+                        continue
+                    bruto.append((nuevo_h, nuevo_c, nuevo_n, (jp, k)))
             frente[i][j] = _pareto(bruto, max_frente)
+        if trabajo > trabajo_max and lagr is not None:
+            return _resultado_telescopico(segs, candidatas, lagr[2], p, dh_admisible,
+                                          dz_total, hay_costos)
 
     # ---- recuperar la mejor solución --------------------------------------
     mejor = None
@@ -528,8 +601,8 @@ def dimensionar_portalateral(
     mensajes: List[str] = []
     if not hay_costos:
         mensajes.append(
-            "El catálogo no tiene costos cargados: se minimizó el material "
-            "(D^2 * L) en lugar del costo. Cargue precios para optimizar en dinero."
+            tr("El catálogo no tiene costos cargados: se minimizó el material "
+            "(D^2 * L) en lugar del costo. Cargue precios para optimizar en dinero.")
         )
 
     return ResultadoTelescopico(
@@ -565,7 +638,7 @@ def _diagnostico_infactible(
     diámetro, carga o si el problema es el desnivel.
     """
     if not candidatas or not segs:
-        return ["El catálogo no tiene diámetros del material solicitado."]
+        return [tr("El catálogo no tiene diámetros del material solicitado.")]
 
     mayor = max(candidatas, key=lambda t: t.di_mm)
     q_cabecera = max(s.caudal_m3s for s in segs)
@@ -577,20 +650,8 @@ def _diagnostico_infactible(
         d_nec = diametro_necesario_mm(q, p.v_max)
         d_mitad = diametro_necesario_mm(q / 2.0, p.v_max)
         return [
-            f"Falta diámetro, no carga: el caudal de {q * 1000:.1f} L/s "
-            f"({q * 3600:.1f} m3/h) necesita un diámetro interno de al menos "
-            f"{d_nec:.0f} mm para no pasar de {p.v_max:.2f} m/s, y el mayor del "
-            f"catálogo ({mayor.etiqueta()}) tiene {mayor.di_mm:.1f} mm "
-            f"(v = {mayor.velocidad(q):.2f} m/s).",
-            "Opciones, de más a menos recomendable: "
-            f"(1) alimentar el portalateral por el centro, con lo que cada mitad "
-            f"lleva {q / 2 * 1000:.1f} L/s y bastarían {d_mitad:.0f} mm de diámetro "
-            f"interno; (2) dividir el riego en turnos o sectores, que reduce el "
-            f"caudal simultáneo en proporción; (3) acortar el portalateral o "
-            f"reducir el largo de los laterales; (4) ampliar el catálogo de "
-            f"tuberías con diámetros mayores (Proyecto → Exportar, edite el JSON "
-            f"y vuelva a cargarlo); (5) subir la velocidad máxima admisible si su "
-            f"norma lo permite.",
+            tr("Falta diámetro, no carga: el caudal de {q_1000:.1f} L/s ({q_3600:.1f} m3/h) necesita un diámetro interno de al menos {d_nec:.0f} mm para no pasar de {p_v_max:.2f} m/s, y el mayor del catálogo ({mayor_etiqueta}) tiene {mayor_di_mm:.1f} mm (v = {mayor_velocidad_q:.2f} m/s).").format(q_1000=q * 1000, q_3600=q * 3600, d_nec=d_nec, p_v_max=p.v_max, mayor_etiqueta=mayor.etiqueta(), mayor_di_mm=mayor.di_mm, mayor_velocidad_q=mayor.velocidad(q)),
+            tr("Opciones, de más a menos recomendable: (1) alimentar el portalateral por el centro, con lo que cada mitad lleva {q_2_1000:.1f} L/s y bastarían {d_mitad:.0f} mm de diámetro interno; (2) dividir el riego en turnos o en más subunidades, que reduce el caudal simultáneo en proporción; (3) acortar el portalateral o reducir el largo de los laterales; (4) ampliar el catálogo de tuberías con diámetros mayores (Proyecto → Exportar, edite el JSON y vuelva a cargarlo); (5) subir la velocidad máxima admisible si su norma lo permite.").format(q_2_1000=q / 2 * 1000, d_mitad=d_mitad),
         ]
 
     # la velocidad se cumple: entonces es la carga
@@ -598,22 +659,17 @@ def _diagnostico_infactible(
     total = hf_min + dz_total
     largo = sum(s.longitud for s in segs)
     mensajes = [
-        f"Ni con el mayor diámetro del catálogo ({mayor.etiqueta()}) se cumple: "
-        f"pérdida {hf_min:.2f} m + desnivel {dz_total:+.2f} m = {total:.2f} m, "
-        f"frente a {dh_admisible:.2f} m admisibles en {largo:.0f} m de "
-        f"portalateral y {q_cabecera * 1000:.1f} L/s en la cabecera."
+        tr("Ni con el mayor diámetro del catálogo ({mayor_etiqueta}) se cumple: pérdida {hf_min:.2f} m + desnivel {dz_total:+.2f} m = {total:.2f} m, frente a {dh_admisible:.2f} m admisibles en {largo:.0f} m de portalateral y {q_cabecera_1000:.1f} L/s en la cabecera.").format(mayor_etiqueta=mayor.etiqueta(), hf_min=hf_min, dz_total=dz_total, total=total, dh_admisible=dh_admisible, largo=largo, q_cabecera_1000=q_cabecera * 1000)
     ]
     if dz_total > 0.5 * dh_admisible:
         mensajes.append(
-            f"El desnivel se lleva {100 * dz_total / dh_admisible:.0f}% de la carga "
-            "admisible: trace el portalateral siguiendo la curva de nivel, o "
-            "aliméntelo desde el punto alto."
+            tr("El desnivel se lleva {x100_dz_total_dh_ad:.0f}% de la carga admisible: trace el portalateral siguiendo la curva de nivel, o aliméntelo desde el punto alto.").format(x100_dz_total_dh_ad=100 * dz_total / dh_admisible)
         )
     else:
         mensajes.append(
-            "Acorte el portalateral, aliméntelo por el centro (parte en dos la "
+            tr("Acorte el portalateral, aliméntelo por el centro (parte en dos la "
             "longitud y el caudal), o suba la carga admisible si va a instalar un "
-            "regulador de presión en la entrada de cada subunidad."
+            "regulador de presión en la entrada de cada subunidad.")
         )
     return mensajes
 
@@ -718,41 +774,221 @@ def caudales_de_diseno(red: Red) -> Dict[str, float]:
     return caudal
 
 
+#: Los grupos de tuberías que se pueden predimensionar por separado.
+CONDUCCION = ("matriz", "secundaria", "impulsion")
+GRUPOS_TUBERIA = {
+    "conduccion": CONDUCCION,
+    "portalateral": ("portalateral",),
+    "lateral": ("lateral",),
+}
+
+
+def tipos_de(grupos) -> set:
+    """{'conduccion', 'lateral'} -> los tipos de tramo que abarcan."""
+    salida = set()
+    for g in grupos:
+        salida.update(GRUPOS_TUBERIA.get(g, (g,)))
+    return salida
+
+
 def dimensionar_red_por_velocidad(
     red: Red,
     catalogo: CatalogoTuberias,
     material_por_tipo: Optional[Dict[str, str]] = None,
+    tipos: Optional[Sequence[str]] = None,
+    pn_por_tipo: Optional[Dict[str, Optional[float]]] = None,
+    sin_caudal: Optional[List[str]] = None,
+    caudales: Optional[Dict[str, float]] = None,
 ) -> List[str]:
     """Asigna a cada tramo el menor diámetro que cumple v <= v_max.
 
+    `caudales` (m3/s por tramo) reemplaza al caudal con todo abierto: con la
+    red regada por turnos se pasa el mayor caudal de cada tramo en algún
+    turno (`turnos.caudales_por_turnos`).
+
+    Los tramos que no reciben agua de la fuente (red partida) no tienen caudal
+    y se dejan como están: se juntan en un solo aviso y, si se pasa una lista
+    en `sin_caudal`, se devuelven ahí para que quien llama no diga que «no
+    cambió ninguno» como si estuvieran bien.
+
     Es el predimensionamiento: deja la red lista para simular, y después se
     afina con el criterio de presión o el económico.
+
+    `tipos` limita los tramos que se tocan (por omisión, todos). En goteo los
+    laterales son manguera de 16 o 17 mm elegida de antemano, y
+    redimensionarlos por velocidad no tiene sentido: con el caudal de unos
+    pocos goteros saldría el diámetro más pequeño del catálogo. A los tramos
+    que no se dimensionan se les deja su tubería y solo se les pone el caudal
+    y la velocidad, para que el resumen los muestre.
     """
     material_por_tipo = material_por_tipo or {"lateral": "PE", "portalateral": "PVC"}
+    pn_por_tipo = pn_por_tipo or {}
+    elegidos = set(tipos) if tipos is not None else None
     p = red.parametros
-    caudal = caudales_de_diseno(red)
+    caudal = caudales if caudales is not None else caudales_de_diseno(red)
     avisos: List[str] = []
+    sueltos: List[str] = []
     for tid, t in red.tramos.items():
         if t.es_bomba:
             continue                       # una bomba no tiene diámetro que elegir
         q = caudal.get(tid)
+        if elegidos is not None and t.tipo.value not in elegidos:
+            if q is not None and t.tuberia is not None:
+                t.caudal_m3s = q
+                t.velocidad = t.tuberia.velocidad(q)
+            continue
         if q is None:
-            avisos.append(f"Tramo {t.id}: no se pudo determinar el caudal (¿desconectado?).")
+            sueltos.append(t.id)
             continue
         if q <= 0:
-            avisos.append(f"Tramo {t.id}: caudal nulo, no alimenta ningún emisor.")
+            avisos.append(tr("Tramo {t_id}: caudal nulo, no alimenta ningún emisor.").format(t_id=t.id))
             continue
         mat = material_por_tipo.get(t.tipo.value)
-        tub = por_velocidad(q, catalogo, p.v_max, mat)
+        pn = pn_por_tipo.get(t.tipo.value)
+        tub = por_velocidad(q, catalogo, p.v_max, mat, pn)
+        if tub is None and pn is not None:
+            tub = por_velocidad(q, catalogo, p.v_max, mat)
         if tub is None:
             tub = por_velocidad(q, catalogo, p.v_max, None)
         if tub is None:
             avisos.append(
-                f"Tramo {t.id}: ningún diámetro del catálogo cumple v <= {p.v_max} m/s "
-                f"para {q * 1000:.2f} L/s."
+                tr("Tramo {t_id}: ningún diámetro del catálogo cumple v <= {p_v_max} m/s para {q_1000:.2f} L/s.").format(t_id=t.id, p_v_max=p.v_max, q_1000=q * 1000)
             )
             continue
         t.tuberia = tub
         t.caudal_m3s = q
         t.velocidad = tub.velocidad(q)
+    if sueltos:
+        muestra = ", ".join(sueltos[:8]) + (tr(" y {len_sueltos_8} más").format(len_sueltos_8=len(sueltos) - 8) if len(sueltos) > 8 else "")
+        avisos.insert(0,
+            tr("{len_sueltos} tramo(s) no se dimensionaron porque no les llega agua de la fuente ({muestra}): la red está partida. Conéctela primero (Sanear topología) y vuelva a predimensionar.").format(len_sueltos=len(sueltos), muestra=muestra))
+    if sin_caudal is not None:
+        sin_caudal.extend(sueltos)
     return avisos
+
+
+def _telescopico_lagrange(hf_ij, c_ij, presupuesto, max_diametros):
+    """Relajación lagrangiana del telescópico: (hf, costo, índices) o None.
+
+    Minimiza costo + λ·pérdida con diámetro no creciente y a lo sumo
+    `max_diametros` distintos; para cada λ es una programación dinámica
+    escalar, rápida. Se busca el λ más pequeño que cumple la carga. Da una
+    solución factible y buena, que sirve de cota para podar el frente exacto.
+    """
+    n_seg = len(hf_ij)
+    if n_seg == 0:
+        return None
+    n_dia = len(hf_ij[0])
+
+    def resolver(lam):
+        # mejor[j][d] = (puntaje, h, c, (jp, dp))
+        capas = []
+        previo = [[None] * (max_diametros + 1) for _ in range(n_dia)]
+        for j in range(n_dia):
+            if hf_ij[0][j] is not None:
+                h, c = hf_ij[0][j], c_ij[0][j]
+                previo[j][1] = (c + lam * h, h, c, None)
+        capas.append(previo)
+        for i in range(1, n_seg):
+            # el mejor de los diámetros MAYORES que j (índices > j) con d
+            # distintos, para no recorrerlos todos en cada j: pasa de d² a d
+            sufijo = [[None] * (max_diametros + 1) for _ in range(n_dia + 1)]
+            for jp in range(n_dia - 1, -1, -1):
+                fila, siguiente = sufijo[jp], sufijo[jp + 1]
+                for d in range(max_diametros + 1):
+                    a_, b_ = previo[jp][d], siguiente[d]
+                    if a_ is None:
+                        fila[d] = b_ if b_ is None else (b_[0], b_[1], b_[2], b_[3])
+                    elif b_ is None or a_[0] <= b_[0]:
+                        fila[d] = (a_[0], a_[1], a_[2], (jp, d))
+                    else:
+                        fila[d] = b_
+            actual = [[None] * (max_diametros + 1) for _ in range(n_dia)]
+            for j in range(n_dia):
+                h_j = hf_ij[i][j]
+                if h_j is None:
+                    continue
+                c_j = c_ij[i][j]
+                paso = c_j + lam * h_j
+                for nd in range(1, max_diametros + 1):
+                    mismo = previo[j][nd]
+                    cambio = sufijo[j + 1][nd - 1]
+                    mejor_et = None
+                    if mismo is not None:
+                        mejor_et = (mismo[0], mismo[1], mismo[2], (j, nd))
+                    if cambio is not None and (mejor_et is None or cambio[0] < mejor_et[0]):
+                        mejor_et = cambio
+                    if mejor_et is not None:
+                        actual[j][nd] = (mejor_et[0] + paso, mejor_et[1] + h_j,
+                                         mejor_et[2] + c_j, mejor_et[3])
+            capas.append(actual)
+            previo = actual
+        mejor, donde = None, None
+        for j in range(n_dia):
+            for d, et in enumerate(previo[j]):
+                if et is not None and (mejor is None or et[0] < mejor[0]):
+                    mejor, donde = et, (j, d)
+        if mejor is None:
+            return None
+        indices = [0] * n_seg
+        j, d = donde
+        for i in range(n_seg - 1, -1, -1):
+            indices[i] = j
+            bp = capas[i][j][d][3]
+            if bp is None:
+                break
+            j, d = bp
+        return mejor[1], mejor[2], indices
+
+    base = resolver(0.0)
+    if base is None:
+        return None
+    if base[0] <= presupuesto:
+        return base
+    mejor_factible = None
+    lam_bajo, lam_alto = 0.0, 1.0
+    # subir λ hasta que la pérdida quepa
+    for _ in range(60):
+        r = resolver(lam_alto)
+        if r is None:
+            return None
+        if r[0] <= presupuesto:
+            mejor_factible = r
+            break
+        lam_bajo, lam_alto = lam_alto, lam_alto * 4.0
+    if mejor_factible is None:
+        return None
+    for _ in range(30):
+        medio = 0.5 * (lam_bajo + lam_alto)
+        r = resolver(medio)
+        if r is None:
+            break
+        if r[0] <= presupuesto:
+            lam_alto = medio
+            if r[1] < mejor_factible[1]:
+                mejor_factible = r
+        else:
+            lam_bajo = medio
+    return mejor_factible
+
+
+def _resultado_telescopico(segs, candidatas, indices, p, dh_admisible, dz_total, hay_costos):
+    asignacion = [(segs[i], candidatas[indices[i]]) for i in range(len(segs))]
+    hf_total = sum(_hf_seg(s, t, p.metodo_perdida) for s, t in asignacion)
+    mensajes: List[str] = []
+    if not hay_costos:
+        mensajes.append(
+            tr("El catálogo no tiene costos cargados: se minimizó el material "
+            "(D^2 * L) en lugar del costo. Cargue precios para optimizar en dinero.")
+        )
+    return ResultadoTelescopico(
+        ok=True,
+        asignacion=asignacion,
+        hf_total=hf_total,
+        dz_total=dz_total,
+        dh_total=hf_total + dz_total,
+        dh_admisible=dh_admisible,
+        costo=sum(t.costo * s.longitud for s, t in asignacion),
+        n_diametros=len({id(t) for _s, t in asignacion}),
+        mensajes=mensajes,
+    )

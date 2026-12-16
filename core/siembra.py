@@ -111,7 +111,7 @@ class Opciones:
 
 @dataclass
 class SectorElegible:
-    """Un sector de la capa, tal como se ofrece en la ventana para elegirlo.
+    """Una subunidad de la capa, tal como se ofrece en la ventana para elegirla.
 
     Trae ya su marco medido en el sistema de la línea de referencia, que es lo
     que permite contar sin volver a mirar la geometría cada vez que se cambia
@@ -201,7 +201,7 @@ def cabida(marco: Marco, opciones: Opciones,
     """(líneas, plantas) que caben en `marco`, contadas sin replantear.
 
     Con `base`, la rejilla es la de ese marco mayor y aquí solo se cuenta el
-    trozo que cae dentro de `marco`: es lo que le toca a un sector de una
+    trozo que cae dentro de `marco`: es lo que le toca a una subunidad de una
     rejilla continua. Sin `base`, es el propio marco el que manda.
 
     Solo recorre líneas, nunca plantas, así que la ventana puede rehacer la
@@ -244,7 +244,7 @@ def trazar_en(marco: Marco, opciones: Opciones,
 
     Sin `base` es el replanteo normal del marco. Con ella, la rejilla sigue
     siendo la del conjunto —los índices y las posiciones son los del marco
-    grande— y aquí solo se construye lo que cae dentro de este sector. Así una
+    grande— y aquí solo se construye lo que cae dentro de esta subunidad. Así una
     rejilla continua no obliga a replantear el camino que hay entre dos lotes,
     que en una finca larga es la mayor parte del rectángulo.
     """
@@ -310,13 +310,13 @@ def marco_union(marcos: Sequence[Marco]) -> Optional[Marco]:
 def cuenta_de_sectores(
     marcos: Sequence[Marco], opciones: Opciones, continua: bool = True
 ) -> Tuple[int, int]:
-    """(líneas, plantas) de varios sectores, para enseñarlo antes de dibujar.
+    """(líneas, plantas) de varias subunidades, para enseñarlo antes de dibujar.
 
-    Con rejilla continua la rejilla es la del marco común y cada sector cuenta
-    el trozo que le toca; con rejilla por sector, cada uno lleva la suya.
+    Con rejilla continua la rejilla es la del marco común y cada subunidad cuenta
+    el trozo que le toca; con rejilla por subunidad, cada una lleva la suya.
 
-    Sigue siendo una cota superior, como con un solo lote: ningún sector llena
-    su rectángulo. Y si dos sectores vecinos tienen los rectángulos solapados
+    Sigue siendo una cota superior, como con una sola: ninguna subunidad llena
+    su rectángulo. Y si dos subunidades vecinas tienen los rectángulos solapados
     —que es lo normal en cuanto el lindero no es recto— la zona común se cuenta
     dos veces. Por eso la ventana dice «hasta».
     """
@@ -377,7 +377,7 @@ def resumen(plantas: int, lineas: int, area_ha: float, opciones: Opciones,
     texto = (
         f"{plantas:,} plantas".replace(",", " ")
         + f" en {lineas} línea(s)"
-        + (f" de {sectores} sectores" if sectores > 1 else "")
+        + (f" de {sectores} subunidades" if sectores > 1 else "")
         + f", marco {opciones.sep_plantas:g} × {opciones.sep_lineas:g} m"
     )
     if area_ha > 0:

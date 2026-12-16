@@ -1,0 +1,20 @@
+Estaciones de CLIMWAT 2.0 para Perú
+====================================
+
+57 estaciones exportadas de CLIMWAT 2.0 (FAO) en el formato de CROPWAT 8:
+  .pen  clima: altitud, latitud, longitud y por mes T máx, T mín, humedad (%),
+        viento (km/día), insolación (h), radiación (MJ/m²·día) y ETo (mm/día)
+  .cli  lluvia: por mes ETo (mm/día), lluvia y lluvia efectiva (mm/mes)
+
+Fuente: CLIMWAT 2.0 for CROPWAT. FAO, Water Development and Management Unit y
+Climate Change and Bioenergy Unit. Los datos salen de la base agroclimática de
+la FAO; la FAO advierte que no puede garantizar que todas las observaciones
+estén libres de errores.
+
+Datos dudosos que el plugin avisa al abrirlos:
+  CAJAMARCA  viento de 1296 a 2678 km/día (15 a 31 m/s), imposible como media
+             mensual; su propia ETo sale por eso de 6 mm/día en invierno.
+             El archivo escribe además «1.296.0», con separador de miles.
+
+Para usar estaciones de otros países, expórtelas de CLIMWAT a una carpeta y
+elíjala en el diseño agronómico ▸ Estaciones CLIMWAT ▸ Cambiar carpeta.

@@ -160,6 +160,22 @@ class TestPenmanMonteith(unittest.TestCase):
         self.assertAlmostEqual(E.viento_a_2m(3.0, 2.0), 3.0, places=9)
         self.assertLess(E.viento_a_2m(3.0, 10.0), 3.0)
 
+    def test_variante_cropwat_da_menos_eto(self):
+        """e°(Tmed) < (e°(Tmáx) + e°(Tmín))/2: menos déficit de vapor y menos ETo."""
+        args = dict(t_max=28.4, t_min=17.3, latitud_grados=-12.08, dia=17, altitud_m=251,
+                    viento_2m=2.0, hr_media=83.7, insolacion_h=5.12)
+        fao = E.penman_monteith(**args)
+        cropwat = E.penman_monteith(como_cropwat=True, **args)
+        self.assertLess(cropwat, fao)
+        # enero en La Molina: CLIMWAT da 3.40 mm/d
+        self.assertAlmostEqual(cropwat, 3.40, delta=0.25)
+
+    def test_sin_amplitud_termica_y_al_nivel_del_mar_la_variante_no_cambia_nada(self):
+        args = dict(t_max=20.0, t_min=20.0, latitud_grados=-12.0, dia=100, altitud_m=0,
+                    viento_2m=2.0, hr_media=70.0, insolacion_h=6.0)
+        self.assertAlmostEqual(E.penman_monteith(**args),
+                               E.penman_monteith(como_cropwat=True, **args))
+
     def test_sin_radiacion_ni_insolacion_avisa(self):
         with self.assertRaises(ValueError):
             E.penman_monteith(30.0, 18.0, -8.0, 200, hr_media=70.0)
@@ -402,10 +418,68 @@ class TestGoteo(unittest.TestCase):
         )
 
     def test_la_referencia_del_area_humedecida_cambia_el_resultado(self):
-        marco = ag.calcular(palma(referencia_humedecido="marco"))
-        sombra = ag.calcular(palma(referencia_humedecido="sombreada"))
+        marco = ag.calcular(palma(referencia_humedecido="marco", diametro_mojado=2.0))
+        sombra = ag.calcular(palma(referencia_humedecido="sombreada", diametro_mojado=2.0))
         self.assertGreater(sombra.porcentaje_humedecido, marco.porcentaje_humedecido)
-        self.assertLess(sombra.emisores_minimos, marco.emisores_minimos)
+        # sobre la copa (15 m²) basta un lateral; sobre el marco (23 m²) no hay
+        # emisores que valgan: la franja de 2 m por 9 m son 18 m²
+        self.assertGreater(sombra.emisores_minimos, 0)
+        self.assertEqual(marco.emisores_minimos, 0)
+
+    def test_emisores_juntos_mojan_una_franja_no_la_suma_de_circulos(self):
+        # 40 emisores de 1.2 m en 9 m: los círculos sumarían 45 m²; la franja, 10.8
+        self.assertAlmostEqual(ag.area_mojada(9.0, 40, 1, 1.2), 1.2 * 9.0)
+        # separados más que su diámetro, sí suman
+        self.assertAlmostEqual(ag.area_mojada(9.0, 4, 1, 1.2), 4 * 3.14159265 * 0.36, places=4)
+        # dos laterales a 2 m: dos franjas; a 0.5 m se pisan
+        self.assertAlmostEqual(ag.area_mojada(9.0, 80, 2, 1.2, 2.0), 2 * 10.8)
+        self.assertAlmostEqual(ag.area_mojada(9.0, 80, 2, 1.2, 0.5), (1.2 + 0.5) * 9.0)
+
+    def test_con_dos_laterales_los_emisores_son_pares(self):
+        r = ag.calcular(palma(laterales_por_fila=2, n_emisores=5, entre_laterales=2.0))
+        self.assertEqual(r.caudal_planta, 6 * palma().q_emisor)
+        self.assertAlmostEqual(r.separacion_emisores, 9.0 / 3)
+        p = ag.parametros_de_dibujo(r)
+        self.assertEqual((p["laterales_por_linea"], p["entre_laterales"]), (2, 2.0))
+
+    def test_opciones_para_mojar_mas(self):
+        d = palma(n_emisores=4, diametro_mojado=1.2)
+        ops = ag.opciones_humedecido(d)
+        titulos = [o.titulo for o in ops]
+        self.assertEqual(titulos[0], "Lo de ahora")
+        self.assertFalse(ops[0].cumple)
+        uno = [o for o in ops if o.titulo.startswith("Un lateral")][0]
+        dos = [o for o in ops if o.titulo.startswith("Dos laterales")][0]
+        # en 9 x 7.8 con bulbos de 1.2 m un lateral no llega (10.8 de 23.2 m²)
+        self.assertFalse(uno.cumple)
+        self.assertIn("no llega", uno.titulo)
+        # dos laterales tampoco: 21.6 m²; el emisor más ancho sí
+        self.assertFalse(dos.cumple)
+        ancho = [o for o in ops if o.titulo.startswith("Emisor que moje")][0]
+        self.assertTrue(ancho.cumple)
+        self.assertGreater(ancho.diametro_mojado, 1.2)
+        # con bulbos de 2 m, dos laterales sí llegan y piden más lateral por hectárea
+        ops2 = ag.opciones_humedecido(palma(n_emisores=4, diametro_mojado=2.0))
+        dos2 = [o for o in ops2 if o.titulo.startswith("Dos laterales")][0]
+        self.assertTrue(dos2.cumple)
+        self.assertAlmostEqual(dos2.lateral_m_ha, 2 * 10000 / 7.8)
+        self.assertEqual(dos2.n_emisores % 2, 0)
+
+    def test_si_ya_cumple_no_propone_bulbo_menor_ni_titulos_falsos(self):
+        # el caso del proyecto de prueba: 2 emisores a 1.5 m con bulbo de 1.4 m
+        base = palma(n_emisores=2, diametro_mojado=1.4)
+        d = type(base)(**{**base.__dict__, "marco_plantas": 1.5, "marco_filas": 3.5})
+        ops = ag.opciones_humedecido(d)
+        self.assertTrue(ops[0].cumple)
+        for o in ops:
+            self.assertGreaterEqual(o.diametro_mojado, 1.4 - 1e-9, o.titulo)
+            if "más emisores" in o.titulo:
+                self.assertGreater(o.n_emisores, ops[0].n_emisores, o.titulo)
+        self.assertFalse(any(o.titulo.startswith("Emisor que moje") for o in ops))
+
+    def test_sin_riego_localizado_no_hay_opciones(self):
+        self.assertEqual(ag.opciones_humedecido(
+            ag.DatosAgronomicos(sistema=ag.Sistema.ASPERSION)), [])
 
     def test_avisa_si_no_se_humedece_lo_suficiente(self):
         r = ag.calcular(palma(n_emisores=2, diametro_mojado=0.8))
@@ -429,9 +503,27 @@ class TestGoteo(unittest.TestCase):
         suelo = ag.Suelo(capacidad_campo=32, punto_marchitez=18,
                          profundidad_raices=0.8, agotamiento=0.35)
         r = ag.calcular(palma(suelo=suelo))
+        # en riego localizado solo cuenta el suelo mojado: LFA × P
+        p = min(1.0, r.porcentaje_humedecido / 100.0)
         self.assertAlmostEqual(
-            r.intervalo_maximo, suelo.lamina_neta_maxima() / r.necesidades_netas, places=6
+            r.intervalo_maximo, suelo.lamina_neta_maxima() * p / r.necesidades_netas, places=6
         )
+
+    def test_intervalo_maximo_de_la_uva_como_la_hoja_de_calculo(self):
+        """Uva 48 ha (Excel v9): LFA 38.9 mm × P 34.3 % / Nn 4.776 = 2.79 días."""
+        d = ag.DatosAgronomicos(
+            sistema=ag.Sistema.GOTEO, eto=4.776, kc=1.0, marco_plantas=1.5, marco_filas=3.5,
+            metodo_kl=ag.MANUAL, kl_manual=1.0, ce_agua=0.672, ce_extracto_max=2.5,
+            eficiencia_aplicacion=0.9, q_emisor=1.6, n_emisores=6, diametro_mojado=0.8,
+            laterales_por_fila=2, entre_laterales=0.4, intervalo=1.0, jornada=16.0,
+            area_total_ha=48.0,
+            suelo=ag.Suelo(capacidad_campo=20.48, punto_marchitez=8.32,
+                           profundidad_raices=0.8, agotamiento=0.4))
+        r = ag.calcular(d)
+        self.assertAlmostEqual(r.porcentaje_humedecido, 34.29, places=1)
+        self.assertAlmostEqual(r.intervalo_maximo, 2.79, places=2)
+        self.assertAlmostEqual(r.necesidades_totales, 6.131, places=3)
+        self.assertEqual(r.turnos, 4)
 
     def test_avisa_si_el_intervalo_pasa_del_que_aguanta_el_suelo(self):
         suelo = ag.Suelo(capacidad_campo=24, punto_marchitez=20,
@@ -493,7 +585,8 @@ class TestPuenteConElDibujo(unittest.TestCase):
     def test_los_parametros_de_dibujo_son_los_tres(self):
         p = ag.parametros_de_dibujo(ag.calcular(palma()))
         self.assertEqual(
-            set(p), {"q_emisor", "separacion_emisores", "separacion_laterales"}
+            set(p), {"q_emisor", "separacion_emisores", "separacion_laterales",
+                     "laterales_por_linea", "entre_laterales"}
         )
 
     def test_en_aspersion_la_separacion_es_el_marco_de_aspersores(self):
