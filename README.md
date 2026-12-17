@@ -14,11 +14,11 @@ ni de la zona.
 
 | | |
 |---|---|
-| **Versión** | 0.88.0 (experimental) |
+| **Versión** | 0.135.0 (experimental) |
 | **QGIS** | 3.28 o posterior (PyQt5) y 4.x (PyQt6) |
-| **Motor hidráulico** | EPANET 2.3 vía `epyt`, `owa-epanet` o `wntr`; sin motor, solver interno para redes ramificadas |
+| **Motor hidráulico** | EPANET 2.3 vía `epyt` (el recomendado y el probado en QGIS); sin él, solver interno para redes ramificadas |
 | **Licencia** | GPL v3 |
-| **Pruebas** | 2 203, que pasan igual con `epyt` que con `owa-epanet` |
+| **Pruebas** | Más de 2 600, y una autoprueba que se corre dentro de QGIS |
 
 ## Qué hace
 
@@ -179,7 +179,7 @@ La guía completa, paso a paso y con cada herramienta, está en
 ## Estado del proyecto
 
 El plugin es **experimental**. El núcleo de cálculo está cubierto por más de
-2 400 pruebas, varias contrastadas contra EPANET real y contra `refet` y `pyet`
+2 600 pruebas, varias contrastadas contra EPANET real y contra `refet` y `pyet`
 para la evapotranspiración, y se ha usado en QGIS 4.2 y 4.4 sobre Windows con
 redes de más de mil nodos (la autoprueba pasa entera en QGIS 4.4.0 con Qt
 6.11, Python 3.12 y epyt 2.3.5.4). Aun así, la interfaz necesita más uso dentro de QGIS, y los
@@ -224,8 +224,9 @@ tal como la publica la Free Software Foundation. Se distribuye con la
 esperanza de que sea útil, pero **sin ninguna garantía**. El texto completo
 está en [LICENSE](LICENSE).
 
-Los motores hidráulicos que usa (EPANET de la EPA de Estados Unidos, `epyt`, `owa-epanet` y `wntr`) son de dominio
-público o tienen licencias permisivas.
+EPANET, de la EPA de Estados Unidos, es de dominio público, y `epyt`, el paquete que lo trae, tiene
+licencia permisiva. Si en el equipo ya están instalados `owa-epanet` o `wntr`, el plugin
+también puede usarlos; no hace falta instalarlos.
 
 ## Autor
 
