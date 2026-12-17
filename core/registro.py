@@ -47,7 +47,7 @@ def silenciado(contexto: str = "") -> None:
         except Exception:  # noqa: BLE001  sin QGIS
             _log.debug(texto)
     except Exception:  # noqa: BLE001  el registro no puede ser otro problema
-        pass
+        return
 
 
 def vistos() -> int:

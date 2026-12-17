@@ -55,6 +55,14 @@ def vivo(objeto: Any) -> bool:
         return False
 
 
+def _atributo_o_nada(objeto, nombre):
+    """getattr que no explota: algunas propiedades de Qt fallan al leerlas."""
+    try:
+        return getattr(objeto, nombre)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def buscar_enum(clase: Any, nombre: str) -> Optional[Any]:
     """Devuelve `clase.nombre` o `clase.<Anidada>.nombre`, lo primero que exista."""
     valor = getattr(clase, nombre, None)
@@ -63,10 +71,7 @@ def buscar_enum(clase: Any, nombre: str) -> Optional[Any]:
     for atributo in dir(clase):
         if atributo.startswith("_"):
             continue
-        try:
-            anidada = getattr(clase, atributo)
-        except Exception:  # noqa: BLE001  - algunas propiedades explotan al leerlas
-            continue
+        anidada = _atributo_o_nada(clase, atributo)
         if isinstance(anidada, type):
             valor = getattr(anidada, nombre, None)
             if valor is not None:

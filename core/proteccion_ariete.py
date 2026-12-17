@@ -37,7 +37,6 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import transitorio as tr
 from .i18n import tr as traducir
-from .i18n import tr as traducir
 
 #: presión mínima admisible con ventosas: admiten aire al bajar de la atmosférica
 P_MIN_VENTOSAS = -1.0

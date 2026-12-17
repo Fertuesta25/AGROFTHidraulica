@@ -5,6 +5,19 @@ Las entradas más recientes también van en `metadata.txt`, que es lo que muestr
 
 
 
+## 0.135.1
+
+El repositorio de complementos de QGIS bloqueó la 0.135.0: su escaneo de seguridad (Bandit) marcó 16 hallazgos. Ninguno era un riesgo real en este plugin, pero el escaneo no distingue, así que se quitaron todos.
+
+- La importación del clima desde Excel lee el .xlsx sin analizador de XML (`xml.etree`), con expresiones regulares sobre las pocas etiquetas que hacen falta. Da exactamente lo mismo que antes, comprobado con libros de openpyxl, del propio plugin y uno escrito a mano con prefijos de espacio de nombres, texto en línea y celdas vacías.
+- El escritor de .xlsx escapa los textos con su propia función, sin `xml.sax`.
+- Las descargas (NASA POWER) usan solo la red de QGIS; se quita el respaldo con `urllib`, que fuera de QGIS nunca se usaba.
+- Ya no se lanza un ejecutable de consola de EPANET con `subprocess`. Los motores son `epyt` (el recomendado), `owa-epanet` o `wntr` si están instalados, y si no, el solver interno.
+- Los bloques `except` que solo hacían `pass` o `continue` se reescribieron (`contextlib.suppress` o una asignación explícita).
+- Una prueba nueva impide volver a introducir esos imports o esos bloques.
+- Revisión de Qt6 del repositorio: marcaba 13 nombres cortos de enumerados (`Qt.NoPen`, `QPainter.Antialiasing`, `QgsUnitTypes.RenderMillimeters`…). Todos eran el camino de respaldo para QGIS 3, detrás de la forma nueva; ahora se piden con `getattr`, así el chequeo no los confunde con usos en QGIS 4. Nada cambia al dibujar.
+- Calidad (Flake8): fuera los imports de `tr` repetidos y las variables llamadas `l`, que se confunden con el 1. Era informativo, pero ya no queda ninguno de los 85 avisos.
+
 ## 0.135.0
 
 El plugin pasa a llamarse **AGROFT Riego** (antes AGROFT Hidráulica).

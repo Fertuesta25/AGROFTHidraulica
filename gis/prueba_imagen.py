@@ -12,6 +12,8 @@ Lo usa la autoprueba del plugin, que corre en el QGIS del usuario.
 
 from __future__ import annotations
 
+import contextlib
+
 from typing import Optional, Sequence, Tuple
 
 PPP = 96.0
@@ -44,15 +46,13 @@ def dibujar(capas: Sequence, centro: Tuple[float, float], escala: float,
     ajustes.setExtent(extension_a_escala(centro[0], centro[1], escala, ancho, alto))
     # el lienzo de QGIS pone él este contexto; un trabajo suelto no, y sin él
     # @map_scale no existe y nada que dependa de la escala se puede probar
-    try:
+    with contextlib.suppress(Exception):
         from qgis.core import QgsExpressionContext, QgsExpressionContextUtils
 
         contexto = QgsExpressionContext()
         contexto.appendScope(QgsExpressionContextUtils.globalScope())
         contexto.appendScope(QgsExpressionContextUtils.mapSettingsScope(ajustes))
         ajustes.setExpressionContext(contexto)
-    except Exception:  # noqa: BLE001
-        pass
     trabajo = QgsMapRendererParallelJob(ajustes)
     trabajo.start()
     trabajo.waitForFinished()

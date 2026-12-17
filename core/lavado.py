@@ -47,7 +47,6 @@ from . import emisores as em
 from . import hidraulica as hyd
 from .red import Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 V_LAVADO = 0.30
 #: Lo que se pierde en la válvula de lavado abierta y en la descarga, m.
@@ -93,11 +92,11 @@ class LavadoSubunidad:
     def peor(self) -> Optional[LavadoLateral]:
         if not self.laterales:
             return None
-        return max(self.laterales, key=lambda l: (l.falta, l.presion_necesaria))
+        return max(self.laterales, key=lambda lin: (lin.falta, lin.presion_necesaria))
 
     @property
     def q_lavado_total_ls(self) -> float:
-        return sum(l.q_lavado_ls for l in self.laterales)
+        return sum(lin.q_lavado_ls for lin in self.laterales)
 
     @property
     def grupos(self) -> int:
@@ -108,7 +107,7 @@ class LavadoSubunidad:
 
     @property
     def cumple(self) -> bool:
-        return all(l.cumple for l in self.laterales)
+        return all(lin.cumple for lin in self.laterales)
 
 
 @dataclass
@@ -249,12 +248,12 @@ def analizar(red: Red, subunidades=None, sector_nodo: Optional[Dict[str, str]] =
         res.mensajes.append(tr("No hay laterales que lavar: dibuje laterales colgados de un "
                             "portalateral o de un hidrante."))
         return res
-    if any(l.presion_disponible is None for s in res.subunidades for l in s.laterales):
+    if any(lin.presion_disponible is None for s in res.subunidades for lin in s.laterales):
         res.mensajes.append(tr("La red no está calculada: falta la presión de la entrada de "
                             "cada lateral para comparar."))
     malas = res.malas
     if malas:
-        peor = max((s.peor for s in malas), key=lambda l: l.falta)
+        peor = max((s.peor for s in malas), key=lambda lin: lin.falta)
         res.mensajes.append(
             tr("En {len_malas} subunidad(es) la presión de riego no alcanza para lavar los laterales a {v:g} m/s. El peor arranca en {peor_entrada}: necesita {peor_presion_neces:.2f} m y tiene {peor_presion_dispo:.2f} m. Lave con más presión a la entrada de la subunidad, o use laterales más cortos.").format(len_malas=len(malas), v=v, peor_entrada=peor.entrada, peor_presion_neces=peor.presion_necesaria, peor_presion_dispo=peor.presion_disponible)
         )

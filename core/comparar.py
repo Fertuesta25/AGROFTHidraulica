@@ -27,7 +27,6 @@ from typing import Callable, Dict, List, Optional
 
 from .red import Red
 from .i18n import tr
-from .i18n import tr
 
 SIN_SECTOR = "(sin subunidad)"
 

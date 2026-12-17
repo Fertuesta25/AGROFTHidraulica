@@ -149,7 +149,7 @@ class Plan:
 
     @property
     def plantas(self) -> int:
-        return sum(l.plantas for l in self.lineas)
+        return sum(lin.plantas for lin in self.lineas)
 
 
 def posiciones(minimo: float, maximo: float, primera: float, paso: float,
@@ -326,8 +326,8 @@ def cuenta_de_sectores(
     base = marco_union(lista) if continua else None
     lineas = plantas = 0
     for marco in lista:
-        l, p = cabida(marco, opciones, base)
-        lineas += l
+        lin, p = cabida(marco, opciones, base)
+        lineas += lin
         plantas += p
     return lineas, plantas
 

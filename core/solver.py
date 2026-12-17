@@ -23,7 +23,6 @@ from typing import Dict, List, Optional, Tuple
 from . import hidraulica as hyd
 from .red import TIPOS_FUENTE, ModoEmisor, Nodo, Red, TipoNodo, factor_locales
 from .i18n import tr
-from .i18n import tr
 
 
 class RedNoRamificada(Exception):

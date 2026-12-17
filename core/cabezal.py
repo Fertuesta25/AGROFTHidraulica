@@ -36,7 +36,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .hidraulica import G as hyd_G
 from .i18n import tr
-from .i18n import tr
 
 CUADRATICA = "cuadratica"
 BOMBA_INYECTORA = "bomba"

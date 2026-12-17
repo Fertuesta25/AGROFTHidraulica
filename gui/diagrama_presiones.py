@@ -585,7 +585,7 @@ class LienzoSubunidad(QWidget):
 
         lp = s.largo_portalateral or 1.0
         ll = s.largo_lateral or 1.0
-        presiones = [pt.presion for l in s.laterales for pt in l.diagrama.puntos]
+        presiones = [pt.presion for lin in s.laterales for pt in lin.diagrama.puntos]
         if s.ho is not None:
             presiones.append(s.ho)
         lo, hi = min(presiones), max(presiones)
@@ -598,7 +598,7 @@ class LienzoSubunidad(QWidget):
                               else VISTA_LINEAS)
         # con todos los laterales a un mismo lado se dibujan a la derecha, como
         # en la figura de los textos; con los dos lados, cada uno al suyo
-        espejo = -1 if {l.lado for l in s.laterales} == {-1} else 1
+        espejo = -1 if {lin.lado for lin in s.laterales} == {-1} else 1
 
         def abstracto(u, v, z):
             un = u / lp if s.largo_portalateral > 0 else 0.0
@@ -606,7 +606,7 @@ class LienzoSubunidad(QWidget):
             zn = (z - base) / (tope - base) if z is not None else 0.0
             return un * AX + vn * BX, un * AY + vn * BY - zn * HZ
 
-        lados = {l.lado * espejo for l in s.laterales}
+        lados = {lin.lado * espejo for lin in s.laterales}
         esquinas = [abstracto(u, espejo * v, z) for u in (0.0, lp)
                     for v in ((-ll, ll) if -1 in lados and 1 in lados else
                               ((-ll,) if -1 in lados else (ll,))) + (0.0,)
@@ -632,8 +632,8 @@ class LienzoSubunidad(QWidget):
 
         # suelo: curvas de nivel, los laterales y el portalateral
         self._curvas_nivel(p, s, pt)
-        for i, l in enumerate(s.laterales):
-            fin = l.diagrama.largo
+        for i, lin in enumerate(s.laterales):
+            fin = lin.diagrama.largo
             if i == medio:
                 p.setPen(_pluma(L.NARANJA, 2.0))
             elif i in fuertes:
@@ -642,15 +642,15 @@ class LienzoSubunidad(QWidget):
                 p.setPen(_pluma(_alfa(L.TEXTO, 110), 0.9))
             else:
                 p.setPen(_pluma(_alfa(L.TENUE, 70), 0.6))
-            p.drawLine(pt(l.u, 0.0), pt(l.u, l.lado * fin))
+            p.drawLine(pt(lin.u, 0.0), pt(lin.u, lin.lado * fin))
             if i in elegidos:
-                salidas = [q for q in l.diagrama.puntos if q.q_salida is not None]
+                salidas = [q for q in lin.diagrama.puntos if q.q_salida is not None]
                 paso = max(1, len(salidas) // 10)
                 color = L.TEXTO if i in fuertes or i == medio else _alfa(L.TEXTO, 110)
                 p.setBrush(QBrush(color))
                 p.setPen(L.sin_pluma())
                 for q in salidas[::paso]:
-                    p.drawEllipse(pt(l.u, l.lado * q.x), 1.8, 1.8)
+                    p.drawEllipse(pt(lin.u, lin.lado * q.x), 1.8, 1.8)
                 p.setBrush(QBrush())
         tema = getattr(self, "tema", TEMA_LINEAS)
         malla = tema in RAMPAS
@@ -682,8 +682,8 @@ class LienzoSubunidad(QWidget):
         if malla:
             orden = [medio] if medio is not None else []
         for i in orden:
-            l = s.laterales[i]
-            d = l.diagrama
+            lin = s.laterales[i]
+            d = lin.diagrama
             a, b = d.puntos[0], d.puntos[-1]
             if i == medio:
                 vertical, linea = _pluma(L.NARANJA, 1.8), _pluma(L.NARANJA, 2.6)
@@ -693,20 +693,20 @@ class LienzoSubunidad(QWidget):
                 vertical = _pluma(_alfa(L.AZUL, 70), 1.0)
                 linea = _pluma(_alfa(L.AZUL, 80), 1.2)
             p.setPen(vertical)
-            p.drawLine(pt(l.u, 0.0), pt(l.u, 0.0, a.presion))
-            p.drawLine(pt(l.u, l.lado * b.x), pt(l.u, l.lado * b.x, b.presion))
+            p.drawLine(pt(lin.u, 0.0), pt(lin.u, 0.0, a.presion))
+            p.drawLine(pt(lin.u, lin.lado * b.x), pt(lin.u, lin.lado * b.x, b.presion))
             paso = max(1, len(d.puntos) // MAX_PUNTOS_CURVA)
             curva = d.puntos[::paso]
             if curva[-1] is not b:
                 curva.append(b)
             p.setPen(linea)
             for q1, q2 in zip(curva, curva[1:]):
-                p.drawLine(pt(l.u, l.lado * q1.x, q1.presion), pt(l.u, l.lado * q2.x, q2.presion))
+                p.drawLine(pt(lin.u, lin.lado * q1.x, q1.presion), pt(lin.u, lin.lado * q2.x, q2.presion))
         # bordes de la superficie: las entradas y los finales, por cada lado
         for lado in sorted(lados):
-            suyos = [l for l in s.laterales if l.lado * espejo == lado]
-            entradas = [pt(l.u, 0.0, l.diagrama.p_entrada) for l in suyos]
-            finales = [pt(l.u, l.lado * l.diagrama.largo, l.diagrama.p_final) for l in suyos]
+            suyos = [lin for lin in s.laterales if lin.lado * espejo == lado]
+            entradas = [pt(lin.u, 0.0, lin.diagrama.p_entrada) for lin in suyos]
+            finales = [pt(lin.u, lin.lado * lin.diagrama.largo, lin.diagrama.p_final) for lin in suyos]
             if s.ho is not None:
                 entradas.insert(0, pt(0.0, 0.0, s.ho))
             p.setPen(_pluma(L.AZUL, 1.6))
@@ -1028,8 +1028,8 @@ class LienzoSubunidad(QWidget):
             nombre = tr("Ho = Hmáx") if s.p_max is None or s.p_max.presion <= s.ho + 0.01 else "Ho"
             rotulo(pt(0.0, 0.0, s.ho), f"{nombre} {s.ho:.2f}", dx=-6, derecha=True)
         if s.hol is not None:
-            l = s.laterales[s.hol]
-            rotulo(pt(l.u, 0.0, l.diagrama.p_entrada), f"hol {l.diagrama.p_entrada:.2f}")
+            lin = s.laterales[s.hol]
+            rotulo(pt(lin.u, 0.0, lin.diagrama.p_entrada), f"hol {lin.diagrama.p_entrada:.2f}")
         if s.p_max is not None and s.ho is not None and s.p_max.presion > s.ho + 0.01:
             # Hmáx con su referencia: el punto en la superficie y su vertical hasta
             # el emisor del suelo, para que se vea dónde está
@@ -1145,17 +1145,17 @@ def _presentacion_encuadre(self, p, s, ctx):
 
     ctx.lp = s.largo_portalateral or 1.0
     ctx.ll = s.largo_lateral or 1.0
-    presiones = [q.presion for l in s.laterales for q in l.diagrama.puntos]
+    presiones = [q.presion for lin in s.laterales for q in lin.diagrama.puntos]
     ctx.lo_e, ctx.hi_e = min(presiones), max(presiones)      # la barra: la de los goteros
     lo, hi = ctx.lo_e, ctx.hi_e
     if s.ho is not None:
         lo, hi = min(lo, s.ho), max(hi, s.ho)
     rango = max(hi - lo, 0.2)
-    ctx.espejo = -1 if {l.lado for l in s.laterales} == {-1} else 1
-    ctx.lados = {l.lado * ctx.espejo for l in s.laterales}
+    ctx.espejo = -1 if {lin.lado for lin in s.laterales} == {-1} else 1
+    ctx.lados = {lin.lado * ctx.espejo for lin in s.laterales}
     # v con el signo de los datos (el lado de cada lateral); en pantalla, el
     # lado que se aleja hacia arriba es el de espejo · v > 0
-    crudos = {l.lado for l in s.laterales}
+    crudos = {lin.lado for lin in s.laterales}
     ctx.v_lo = -ctx.ll if -1 in crudos else 0.0
     ctx.v_hi = ctx.ll if 1 in crudos else 0.0
 
@@ -1199,15 +1199,15 @@ def _presentacion_suelo(self, p, s, ctx):
     # quedarían debajo no se ponen (la superficie las taparía)
     tapa = QPainterPath()
     for lado in ctx.lados:
-        suyos = [l for l in s.laterales if l.lado * ctx.espejo == lado]
+        suyos = [lin for lin in s.laterales if lin.lado * ctx.espejo == lado]
         if len(suyos) < 2:
             continue
         borde = [ctx.pt(suyos[0].u, suyos[0].lado * q.x, q.presion)
                  for q in suyos[0].diagrama.puntos[::4]]
-        borde += [ctx.pt(l.u, l.lado * l.diagrama.largo, l.diagrama.p_final) for l in suyos]
+        borde += [ctx.pt(lin.u, lin.lado * lin.diagrama.largo, lin.diagrama.p_final) for lin in suyos]
         borde += [ctx.pt(suyos[-1].u, suyos[-1].lado * q.x, q.presion)
                   for q in suyos[-1].diagrama.puntos[::-4]]
-        borde += [ctx.pt(l.u, 0.0, l.diagrama.p_entrada) for l in reversed(suyos)]
+        borde += [ctx.pt(lin.u, 0.0, lin.diagrama.p_entrada) for lin in reversed(suyos)]
         tapa.addPolygon(QPolygonF(borde))
 
     # 2. curvas de nivel con su cota (la superficie las tapa después)
@@ -1301,13 +1301,13 @@ def _presentacion_superficie(self, p, s, ctx):
 
     # 4. el lateral medio, en naranja, sobre la superficie
     if s.hol is not None:
-        l = s.laterales[s.hol]
-        pts = l.diagrama.puntos
+        lin = s.laterales[s.hol]
+        pts = lin.diagrama.puntos
         paso = max(1, len(pts) // 80)
         curva = pts[::paso] + ([pts[-1]] if pts[::paso][-1] is not pts[-1] else [])
         p.setPen(_pluma(PRES_LATERAL, 2.6))
         for q1, q2 in zip(curva, curva[1:]):
-            p.drawLine(ctx.pt(l.u, l.lado * q1.x, q1.presion), ctx.pt(l.u, l.lado * q2.x, q2.presion))
+            p.drawLine(ctx.pt(lin.u, lin.lado * q1.x, q1.presion), ctx.pt(lin.u, lin.lado * q2.x, q2.presion))
 
 
 def _presentacion_portalateral(self, p, s, ctx):
@@ -1536,9 +1536,9 @@ def _presentacion_marcas(self, p, s, ctx):
               [(12, -36, "der"), (0, -40, "centro"), (-12, -36, "izq")] + arriba_c,
               vertical=False)
     if s.hol is not None:
-        l = s.laterales[s.hol]
-        z = l.diagrama.p_entrada
-        marca(l.u, 0.0, z, f"hol {z:.2f}", PRES_OCRE,
+        lin = s.laterales[s.hol]
+        z = lin.diagrama.p_entrada
+        marca(lin.u, 0.0, z, f"hol {z:.2f}", PRES_OCRE,
               [(18, 26, "der"), (18, 6, "der"), (18, 46, "der"), (-18, 26, "izq")] + arriba_c)
 
     # las demás esquinas de la superficie: la presión en el final del primer
@@ -1546,7 +1546,7 @@ def _presentacion_marcas(self, p, s, ctx):
     # rótulo cerca (hmín o Hmáx suelen caer en una de ellas)
     cerca_de = 0.10 * max(ctx.lp, ctx.ll)
     for lado in sorted(ctx.lados):
-        suyos = sorted((l for l in s.laterales if l.lado * ctx.espejo == lado), key=lambda l: l.u)
+        suyos = sorted((lin for lin in s.laterales if lin.lado * ctx.espejo == lado), key=lambda lin: lin.u)
         if not suyos:
             continue
         primero, ultimo = suyos[0], suyos[-1]
@@ -1899,11 +1899,11 @@ class DialogoDiagrama(QDialog):
                   separador.join(("lateral", "u por el portalateral (m)", "lado",
                                   "largo (m)", "P entrada (m)", "P final (m)",
                                   "P mín (m)", "q mín (L/h)", "q máx (L/h)", "tubería"))]
-        for l in s.laterales:
-            d = l.diagrama
+        for lin in s.laterales:
+            d = lin.diagrama
             qs = d.caudales or [None]
             lineas.append(separador.join(str(c) for c in (
-                d.entrada, round(l.u, 2), l.lado, round(d.largo, 2), round(d.p_entrada, 3),
+                d.entrada, round(lin.u, 2), lin.lado, round(d.largo, 2), round(d.p_entrada, 3),
                 round(d.p_final, 3), round(d.minimo.presion, 3),
                 "" if qs[0] is None else round(min(qs), 3),
                 "" if qs[0] is None else round(max(qs), 3),

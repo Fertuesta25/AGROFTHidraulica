@@ -3,7 +3,8 @@
 Se usa `QgsBlockingNetworkRequest` y no `urllib`: así la consulta sale con el
 proxy, los certificados y la autenticación que el usuario tenga configurados en
 QGIS (Configuración ▸ Opciones ▸ Red), que en una red de oficina suelen ser
-imprescindibles. Si esa clase no existe (fuera de QGIS), se cae a `urllib`.
+imprescindibles. Fuera de QGIS no se descarga nada (desde la 0.135.1 ya no hay
+respaldo con `urllib`).
 """
 
 from __future__ import annotations
@@ -41,28 +42,12 @@ def _con_qgis(url: str, tiempo_s: int) -> bytes:
     return contenido
 
 
-def _con_urllib(url: str, tiempo_s: int) -> bytes:
-    import urllib.error
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=tiempo_s) as r:
-            return r.read()
-    except urllib.error.HTTPError as e:
-        cuerpo = e.read() if hasattr(e, "read") else b""
-        if cuerpo:
-            return cuerpo        # NASA POWER explica el error en el JSON
-        raise ErrorDescarga(f"HTTP {e.code}") from e
-    except (urllib.error.URLError, OSError) as e:
-        raise ErrorDescarga(str(getattr(e, "reason", e))) from e
-
-
 def bajar(url: str, tiempo_s: int = 60) -> bytes:
     """El contenido de `url`. Lanza `ErrorDescarga` con un texto legible."""
     try:
         return _con_qgis(url, tiempo_s)
-    except ImportError:
-        return _con_urllib(url, tiempo_s)
+    except ImportError as e:      # fuera de QGIS no hay red del plugin
+        raise ErrorDescarga("las descargas necesitan QGIS") from e
 
 
 def bajar_json(url: str, tiempo_s: int = 60) -> Any:

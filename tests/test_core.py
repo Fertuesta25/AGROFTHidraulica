@@ -1436,6 +1436,36 @@ class TestMetadatos(unittest.TestCase):
     def test_la_version_tiene_formato_valido(self):
         self.assertRegex(self.meta["version"], r"^\d+\.\d+\.\d+$")
 
+    def test_nada_que_el_escaneo_del_repositorio_bloquee(self):
+        """El repositorio de QGIS bloqueó la 0.135.0 por hallazgos de Bandit:
+        XML con ElementTree, urlopen, subprocess y try/except vacíos (0.135.1)."""
+        import ast
+        raiz = os.path.dirname(self.ruta)
+        prohibidos = ("subprocess", "xml.etree", "xml.sax", "xml.dom", "urllib.request", "pickle")
+        for carpeta, dirs, archivos in os.walk(raiz):
+            dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__") and not d.startswith(".")]
+            for nombre in archivos:
+                if not nombre.endswith(".py"):
+                    continue
+                ruta = os.path.join(carpeta, nombre)
+                arbol = ast.parse(open(ruta, encoding="utf-8").read())
+                for n in ast.walk(arbol):
+                    if isinstance(n, ast.Import):
+                        modulos = [a.name for a in n.names]
+                    elif isinstance(n, ast.ImportFrom):
+                        modulos = [n.module or ""]
+                    else:
+                        modulos = []
+                    for m in modulos:
+                        self.assertFalse(any(m == p or m.startswith(p + ".") for p in prohibidos),
+                                         f"{ruta}: import {m}")
+                    # Bandit B110/B112: solo los except amplios (sin tipo o Exception)
+                    amplio = isinstance(n, ast.ExceptHandler) and (
+                        n.type is None or getattr(n.type, "id", "") in ("Exception", "BaseException"))
+                    if amplio and len(n.body) == 1 \
+                            and isinstance(n.body[0], (ast.Pass, ast.Continue)):
+                        self.fail(f"{ruta}:{n.lineno}: except con solo pass/continue")
+
 
 class TestDeteccionDeMotor(unittest.TestCase):
     """La detección del motor debe ser barata.

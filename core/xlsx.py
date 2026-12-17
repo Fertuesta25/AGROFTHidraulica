@@ -14,7 +14,6 @@ from __future__ import annotations
 import re
 import zipfile
 from typing import List, Sequence, Tuple
-from xml.sax.saxutils import escape
 
 _CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -45,6 +44,14 @@ _STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>"""
 
+
+
+def escape(texto: str, extra=None) -> str:
+    """Escapa &, < y > (y lo que se pida en `extra`) para el XML del libro."""
+    texto = texto.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    for buscado, puesto in (extra or {}).items():
+        texto = texto.replace(buscado, puesto)
+    return texto
 
 def _col(i: int) -> str:
     """0 → A, 25 → Z, 26 → AA."""

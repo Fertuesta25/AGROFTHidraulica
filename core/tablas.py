@@ -17,7 +17,6 @@ from typing import Dict, List, Optional, Sequence
 from . import emisores as em
 from .red import Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 SIN_SECTOR = "(sin subunidad)"
 

@@ -30,7 +30,6 @@ from typing import Dict, List, Optional
 
 from .red import Red, TipoValvula
 from .i18n import tr
-from .i18n import tr
 
 #: 1 bar en metros de columna de agua (agua a 20 °C, g = 9.81).
 BAR_A_MCA = 10.197

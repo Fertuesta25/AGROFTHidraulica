@@ -277,7 +277,7 @@ class LienzoPerfil(QWidget):
             caja.translate(0, -(h + 1))
         self._ocupado.append(QRectF(caja))
         if fondo:
-            pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
+            pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else getattr(Qt, "NoPen"))
             pintor.setBrush(QBrush(CHIP))
             pintor.drawRoundedRect(caja, 2.0, 2.0)
             pintor.setBrush(QBrush())
@@ -387,7 +387,7 @@ class LienzoPerfil(QWidget):
         banda = QPolygonF([QPointF(px(s), py(z)) for s, z in serie])
         for s, z in reversed(self._suelo(serie[0][0], serie[-1][0])):
             banda.append(QPointF(px(s), py(z)))
-        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
+        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else getattr(Qt, "NoPen"))
         pintor.setBrush(QBrush(PIEZO_RELLENO))
         pintor.drawPolygon(banda)
         pintor.setBrush(QBrush())
@@ -421,7 +421,7 @@ class LienzoPerfil(QWidget):
         banda = QPolygonF([QPointF(px(s), py(z)) for s, z in p.ariete_max])
         for s, z in reversed(p.ariete_min):
             banda.append(QPointF(px(s), py(z)))
-        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
+        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else getattr(Qt, "NoPen"))
         pintor.setBrush(QBrush(ARIETE_RELLENO))
         pintor.drawPolygon(banda)
         self._serie(pintor, px, py, p.ariete_max, _pluma(ARIETE, 1.4, "DashLine"))
@@ -659,7 +659,7 @@ class LienzoPerfil(QWidget):
         relleno = QPolygonF([QPointF(px(s), py(z)) for s, z in serie])
         relleno.append(QPointF(px(serie[-1][0]), marco.bottom()))
         relleno.append(QPointF(px(serie[0][0]), marco.bottom()))
-        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
+        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else getattr(Qt, "NoPen"))
         pintor.setBrush(QBrush(TERRENO_RELLENO))
         pintor.drawPolygon(relleno)
         pintor.setBrush(QBrush())
@@ -674,7 +674,7 @@ class LienzoPerfil(QWidget):
         banda = QPolygonF(list(linea))
         for s_t, z_t in reversed(self._suelo(puntos[0].s, puntos[-1].s)):
             banda.append(QPointF(px(s_t), py(z_t)))
-        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
+        pintor.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else getattr(Qt, "NoPen"))
         pintor.setBrush(QBrush(PIEZO_RELLENO))
         pintor.drawPolygon(banda)
         pintor.setBrush(QBrush())

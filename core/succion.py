@@ -26,7 +26,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import hidraulica as hyd
 from . import npsh as npsh_mod
 from .i18n import tr
-from .i18n import tr
 
 #: Coeficientes de pérdida local de los accesorios habituales de una succión.
 #: Son los valores medios de las tablas de uso corriente (Crane, Saldarriaga);

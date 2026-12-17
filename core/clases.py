@@ -26,7 +26,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .presiones import BAR_A_MCA, pn_mca, presiones_estaticas, velocidades_de_cierre
 from .i18n import tr
-from .i18n import tr
 
 MARCHA, PARADA, ARIETE = "marcha", "parada", "ariete"
 CRITERIOS = (

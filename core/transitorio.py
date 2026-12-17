@@ -48,7 +48,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .hidraulica import G   # noqa: E402
 from .npsh import atmosfera_de   # noqa: E402
 from .i18n import tr
-from .i18n import tr
 
 #: a nivel del mar y 20 °C; `simular` usa las del sitio (altitud de la fuente y
 #: temperatura del agua del proyecto) y las deja en el resultado

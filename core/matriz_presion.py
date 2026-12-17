@@ -39,7 +39,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import hidraulica as hyd
 from .red import Red, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 CONDUCCION = (TipoTramo.MATRIZ, TipoTramo.SECUNDARIA, TipoTramo.IMPULSION)
 #: lo que se da por cumplido, m

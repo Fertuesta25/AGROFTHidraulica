@@ -47,7 +47,6 @@ from .catalogo import CatalogoTuberias, Tuberia
 from .economia import _hf, crf, precio_de
 from .red import ParametrosProyecto, Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 TIPOS_POR_DEFECTO = (TipoTramo.MATRIZ, TipoTramo.SECUNDARIA, TipoTramo.IMPULSION)
 TOLERANCIA_M = 0.01

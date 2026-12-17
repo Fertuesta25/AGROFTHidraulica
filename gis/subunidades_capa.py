@@ -37,7 +37,7 @@ def _estilos():
 
         return Qgis.EndCapStyle.Square, Qgis.JoinStyle.Miter
     except (ImportError, AttributeError):
-        return QgsGeometry.CapSquare, QgsGeometry.JoinStyleMiter
+        return getattr(QgsGeometry, "CapSquare"), getattr(QgsGeometry, "JoinStyleMiter")  # QGIS 3
 
 
 def _ensanchar(g: QgsGeometry, d: float, recto: bool = False) -> QgsGeometry:

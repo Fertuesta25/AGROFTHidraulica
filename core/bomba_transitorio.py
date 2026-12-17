@@ -171,10 +171,11 @@ def bomba_de(red, escenario):
 
     for b in red.bombas():
         try:
-            if conduccion(red, b.nodo_fin) == ids:
-                return b
+            es_la_suya = conduccion(red, b.nodo_fin) == ids
         except Exception:  # noqa: BLE001  una bomba suelta no impide buscar las demás
-            continue
+            es_la_suya = False
+        if es_la_suya:
+            return b
     bombas = red.bombas()
     return bombas[0] if len(bombas) == 1 else None
 

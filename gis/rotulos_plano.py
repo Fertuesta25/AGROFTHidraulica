@@ -211,7 +211,7 @@ def _mm():
         return Qgis.RenderUnit.Millimeters
     except AttributeError:
         from qgis.core import QgsUnitTypes
-        return QgsUnitTypes.RenderMillimeters
+        return getattr(QgsUnitTypes, "RenderMillimeters")      # QGIS 3
 
 
 def _formato(color: QColor, negrita: bool = False, fondo: str = "", color_fondo: QColor = None,

@@ -319,15 +319,15 @@ def pintar(p: QPainter, d, poligonos, curvas, titulo: str, ancho: float, alto: f
     p.setFont(ctx.negrita)
     p.setPen(L.TEXTO)
     # el título, en las líneas que traiga (la segunda, el turno), arriba a la izquierda
-    lineas_t = [l for l in (titulo or "").split("\n") if l] or [""]
+    lineas_t = [lin for lin in (titulo or "").split("\n") if lin] or [""]
     ctx.m_t = p.fontMetrics()
     alto_t = ctx.m_t.height() * len(lineas_t)
-    ctx.caja_titulo = QRectF(8, 4, max(ctx.m_t.boundingRect(l).width() for l in lineas_t) + 8, alto_t + 2)
-    for k, l in enumerate(lineas_t):
+    ctx.caja_titulo = QRectF(8, 4, max(ctx.m_t.boundingRect(lin).width() for lin in lineas_t) + 8, alto_t + 2)
+    for k, lin in enumerate(lineas_t):
         if k:
             p.setFont(normal)
         p.drawText(QRectF(8, 4 + k * ctx.m_t.height(), ctx.ancho - 16, ctx.m_t.height()),
-                   L.alineacion("AlignLeft"), tr(l))
+                   L.alineacion("AlignLeft"), tr(lin))
     if d is None or d.vacio:
         p.setFont(normal)
         p.setPen(L.TENUE)
@@ -408,7 +408,7 @@ def _pintar_encuadre(p, d, ctx):
         p.setFont(fuente or ctx.chica)
         m = p.fontMetrics()
         lineas = texto.split("\n")
-        w = max(m.boundingRect(l).width() for l in lineas) + 10
+        w = max(m.boundingRect(lin).width() for lin in lineas) + 10
         h = m.height() * len(lineas) + 4
         y = punto.y() - h - 4 if arriba else punto.y() + 4
         r = QRectF(punto.x() - w / 2, y, w, h)
@@ -703,7 +703,7 @@ def _pintar_composicion(p, d, ctx):
         m = p.fontMetrics()
         ancho_c = max(len(k) for k, _v in filas) + 2
         lineas = [tr("Composición de la ADT")] + [f"{k:<{ancho_c}}{v:6.1f} m" for k, v in filas]
-        w = max(m.boundingRect(l).width() for l in lineas) + 16
+        w = max(m.boundingRect(lin).width() for lin in lineas) + 16
         h = m.height() * len(lineas) + 10
         r = QRectF(8, ctx.alto - h - 8, w, h)
         p.setPen(_pluma(QColor(153, 153, 153), 0.8))
@@ -711,8 +711,8 @@ def _pintar_composicion(p, d, ctx):
         p.drawRoundedRect(r, 4, 4)
         p.setBrush(QBrush())
         p.setPen(L.TEXTO)
-        for k, l in enumerate(lineas):
-            p.drawText(QPointF(r.left() + 8, r.top() + 5 + m.ascent() + k * m.height()), tr(l))
+        for k, lin in enumerate(lineas):
+            p.drawText(QPointF(r.left() + 8, r.top() + 5 + m.ascent() + k * m.height()), tr(lin))
 
 
 def _pintar_leyenda(p, d, ctx):

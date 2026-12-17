@@ -21,7 +21,6 @@ from . import bomba as bomba_mod
 from . import hidraulica as hyd
 from .red import Nodo, Red, TipoNodo, TipoTramo, TipoValvula
 from .i18n import tr
-from .i18n import tr
 
 
 @dataclass

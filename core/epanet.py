@@ -5,8 +5,10 @@ QGIS no trae EPANET. El plugin busca un motor en este orden:
 1. `wntr`            - paquete de la USEPA, trae el binario compilado
 2. `epyt`            - EPANET Python Toolkit (OpenWaterAnalytics)
 3. `epanet` / `owa-epanet`  - wrapper directo del toolkit
-4. Ejecutable de consola: `epanet2.exe`, `runepanet`, ruta configurada
-5. Ninguno           - se usa el solver interno (solo redes ramificadas)
+4. Ninguno           - se usa el solver interno (solo redes ramificadas)
+
+Desde la 0.135.1 ya no se lanza un ejecutable de consola de EPANET: el plugin
+no corre programas externos.
 
 Todos los motores reciben lo mismo: un .INP escrito por core.inp. Eso mantiene
 el plugin independiente de la API concreta de cada wrapper.
@@ -18,8 +20,6 @@ from .registro import silenciado
 
 import importlib.util
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -32,13 +32,12 @@ from . import hidraulica as hyd
 from . import inp as inp_mod
 from .red import ModoEmisor, Red
 from .i18n import tr
-from .i18n import tr
 
 
 @dataclass
 class MotorInfo:
     disponible: bool
-    clase: str          # "wntr" | "epyt" | "owa" | "cli" | "interno"
+    clase: str          # "wntr" | "epyt" | "owa" | "interno"
     detalle: str
     ruta: str = ""
     version: str = ""   # "2.3.5", "2.2.0"...
@@ -119,7 +118,6 @@ def version_del_motor(clase: str) -> str:
     return ""
 
 
-_CANDIDATOS_CLI = ["epanet2", "epanet2.exe", "runepanet", "epanet", "epanet.exe"]
 
 _cache_motor: Optional[MotorInfo] = None
 
@@ -162,14 +160,6 @@ def detectar_motor(ruta_cli: Optional[str] = None, refrescar: bool = False) -> M
             if EPYT_DIRECTO and biblioteca_epyt() else ""))
     elif _instalado("wntr"):
         info = MotorInfo(True, "wntr", tr("wntr instalado (motor EPANET 2.2)"))
-    elif ruta_cli and os.path.isfile(ruta_cli):
-        info = MotorInfo(True, "cli", "ejecutable configurado", ruta_cli)
-    else:
-        for nombre in _CANDIDATOS_CLI:
-            hallado = shutil.which(nombre)
-            if hallado:
-                info = MotorInfo(True, "cli", tr("ejecutable en PATH: {nombre}").format(nombre=nombre), hallado)
-                break
 
     if info is None:
         info = MotorInfo(
@@ -264,10 +254,8 @@ def _simular(
             mensajes = _correr_wntr(red, ruta_inp, ruta_rpt)
         elif motor.clase == "epyt":
             mensajes = _correr_epyt_rapido(red, ruta_inp, ruta_rpt)
-        elif motor.clase == "owa":
-            mensajes = _correr_owa(red, ruta_inp, ruta_rpt)
         else:
-            mensajes = _correr_cli(red, motor.ruta, ruta_inp, ruta_rpt)
+            mensajes = _correr_owa(red, ruta_inp, ruta_rpt)
     except Exception as exc:  # noqa: BLE001
         fallo = [tr("Fallo del motor {motor_clase}: {exc}").format(motor_clase=motor.clase, exc=exc)]
         return ResultadoEpanet(
@@ -821,22 +809,6 @@ def _correr_owa(red: Red, ruta_inp: str, ruta_rpt: str) -> List[str]:
 
     _recalcular_hf(red)
     return inp_mod.errores_rpt(ruta_rpt)
-
-
-def _correr_cli(red: Red, exe: str, ruta_inp: str, ruta_rpt: str) -> List[str]:
-    proc = subprocess.run(
-        [exe, ruta_inp, ruta_rpt],
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    mensajes = inp_mod.errores_rpt(ruta_rpt)
-    if proc.returncode != 0 and not mensajes:
-        mensajes.append(tr("ERROR: EPANET devolvió código {proc_returncode}. {proc_stderr_400}").format(proc_returncode=proc.returncode, proc_stderr_400=proc.stderr[:400]))
-    datos = inp_mod.leer_rpt(ruta_rpt)
-    inp_mod.aplicar_resultados(red, datos)
-    return mensajes
 
 
 def _asignar_hf(t, carga_ini: float, carga_fin: float, p=None) -> None:

@@ -27,7 +27,6 @@ from typing import Callable, List, Optional, Sequence
 
 from .hidraulica import G
 from .i18n import tr as traducir
-from .i18n import tr as traducir
 
 #: Lo que se pierde en el propio variador.
 EFICIENCIA_VARIADOR = 0.97

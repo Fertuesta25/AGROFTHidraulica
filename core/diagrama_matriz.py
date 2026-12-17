@@ -20,7 +20,6 @@ from . import adt as adt_mod
 from . import subunidades as sub_mod
 from .red import Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 #: los tramos que forman la red matriz (la conducción hasta las válvulas)
 TIPOS_MATRIZ = (TipoTramo.MATRIZ, TipoTramo.SECUNDARIA, TipoTramo.IMPULSION)

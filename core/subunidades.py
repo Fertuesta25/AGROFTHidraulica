@@ -46,7 +46,6 @@ from . import emisores as em
 from . import hidraulica as hyd
 from .red import Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 TIPOS_SUBUNIDAD = (TipoTramo.PORTALATERAL, TipoTramo.LATERAL)
 
@@ -499,7 +498,7 @@ def _lateral_maximo(red, su: Subunidad, modelo, reparto: float) -> None:
     candidatos = [lat for lat in su.laterales if lat.n_emisores > 0 and lat.longitud > 0]
     if not candidatos:
         return
-    lat = max(candidatos, key=lambda l: l.longitud)
+    lat = max(candidatos, key=lambda lin: lin.longitud)
     su.lateral_mas_largo = lat.longitud
     tramo = next((red.tramos[t] for t in lat.tramos if red.tramos[t].tuberia is not None), None)
     if tramo is None:

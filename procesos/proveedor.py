@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import os
 
 from qgis.core import QgsProcessingProvider
@@ -49,9 +51,7 @@ def registrar():
 def quitar(proveedor) -> None:
     if proveedor is None:
         return
-    try:
+    with contextlib.suppress(Exception):
         from qgis.core import QgsApplication
 
         QgsApplication.processingRegistry().removeProvider(proveedor)
-    except Exception:  # noqa: BLE001
-        pass

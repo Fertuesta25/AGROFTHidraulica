@@ -13,7 +13,6 @@ from typing import Dict, List, Optional, Tuple
 from .bomba import CurvaBomba
 from .catalogo import Emisor, Tuberia
 from .i18n import tr
-from .i18n import tr
 
 
 class TipoNodo(str, Enum):

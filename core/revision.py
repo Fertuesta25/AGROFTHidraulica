@@ -20,8 +20,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import hidraulica as hyd
 from .red import VALVULAS_RESUELTAS, Red, TipoNodo, TipoTramo, TipoValvula, TIPOS_FUENTE
 from .i18n import tr
-from .i18n import tr
-from .i18n import tr
 
 ERROR = "error"
 AVISO = "aviso"

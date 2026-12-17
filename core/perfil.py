@@ -16,7 +16,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .red import TIPOS_FUENTE, Red, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 
 @dataclass

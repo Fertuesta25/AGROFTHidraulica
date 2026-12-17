@@ -25,7 +25,6 @@ from typing import Dict, Optional
 from . import cabezal as cabezal_mod
 from .red import Red, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 LATERALES, TERCIARIAS, CONDUCCION = "laterales", "terciarias", "conduccion"
 GRUPOS = (LATERALES, TERCIARIAS, CONDUCCION)

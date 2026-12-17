@@ -45,7 +45,6 @@ from .red import Red, TipoTramo
 # una sola gravedad para todo el plugin (0.115.0)
 from .hidraulica import G   # noqa: E402
 from .i18n import tr
-from .i18n import tr
 #: Presión atmosférica, m de columna de agua.
 P_ATM = 10.33
 #: Lo más bajo que queda donde hay una ventosa que deja entrar aire, m. El aire

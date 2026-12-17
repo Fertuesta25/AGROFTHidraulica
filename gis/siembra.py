@@ -94,7 +94,7 @@ class Resultado:
 
     @property
     def plantas(self) -> int:
-        return sum(len(l.plantas) for l in self.lineas)
+        return sum(len(lin.plantas) for lin in self.lineas)
 
     @property
     def sectores(self) -> List[str]:
@@ -288,7 +288,7 @@ def sembrar(
     if not lotes:
         return res
 
-    res.area_ha = sum(l.area_ha for l in lotes)
+    res.area_ha = sum(lin.area_ha for lin in lotes)
     origen, angulo = sistema_de(linea, ct)
 
     marcos = {}

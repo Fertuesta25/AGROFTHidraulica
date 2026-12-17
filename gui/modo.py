@@ -11,6 +11,8 @@ fábrica. El menú y el buscador llevan siempre todas las acciones.
 """
 
 from __future__ import annotations
+
+import contextlib
 from ..core.i18n import tr
 
 CLAVE = "agroft_hidraulica/modo_avanzado"
@@ -44,10 +46,8 @@ def leer(ajustes) -> bool:
 
 
 def guardar(ajustes, avanzado: bool) -> None:
-    try:
+    with contextlib.suppress(Exception):
         ajustes.setValue(CLAVE, bool(avanzado))
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def etiqueta_de(control):

@@ -33,12 +33,12 @@ lluvia queda en mm/mes y la ETo, que viene como total del mes, en mm/día.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
-from xml.etree import ElementTree
 
 from .unidades import leer_numero
 
@@ -299,7 +299,35 @@ def leer_texto(texto: str, columnas_vistas: Sequence[str] = ()) -> TablaClima:
 # .xlsx sin dependencias
 # ---------------------------------------------------------------------------
 
-_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+# Sin analizador de XML: el .xlsx se lee con expresiones regulares sobre las
+# pocas etiquetas que hacen falta (celdas, filas, hojas y textos compartidos).
+# Así no hay entidades externas ni expansiones que procesar (0.135.1), y lo
+# que no se entiende simplemente no se lee.
+
+def _etiquetas(xml: str, nombre: str):
+    """[(atributos, contenido)] de cada <nombre ...> del texto, con o sin prefijo."""
+    patron = re.compile(
+        r"<(?:\w+:)?" + nombre + r"\b([^>]*?)(?:/>|>(.*?)</(?:\w+:)?" + nombre + r"\s*>)",
+        re.DOTALL)
+    return [(m.group(1) or "", m.group(2) or "") for m in patron.finditer(xml)]
+
+
+def _atributos(texto: str) -> Dict[str, str]:
+    """{nombre local: valor}; «r:id» queda también como «r:id»."""
+    salida: Dict[str, str] = {}
+    for m in re.finditer(r'([\w:.-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', texto):
+        valor = html.unescape(m.group(2) if m.group(2) is not None else m.group(3))
+        salida[m.group(1)] = valor
+        salida.setdefault(m.group(1).split(":")[-1], valor)
+    return salida
+
+
+def _textos(xml: str) -> str:
+    return "".join(html.unescape(c) for _a, c in _etiquetas(xml, "t"))
+
+
+def _xml(z: zipfile.ZipFile, ruta: str) -> str:
+    return z.read(ruta).decode("utf-8", errors="replace")
 
 
 def _col_indice(ref: str) -> int:
@@ -313,47 +341,50 @@ def _col_indice(ref: str) -> int:
 def hojas_xlsx(ruta: str) -> List[Tuple[str, List[List]]]:
     """[(nombre de la hoja, filas)] de un .xlsx, con valores (no fórmulas)."""
     with zipfile.ZipFile(ruta) as z:
+        nombres = z.namelist()
         compartidas: List[str] = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            raiz = ElementTree.fromstring(z.read("xl/sharedStrings.xml"))
-            for si in raiz.findall("m:si", _NS):
-                compartidas.append("".join(t.text or "" for t in si.iter(f"{{{_NS['m']}}}t")))
-        libro = ElementTree.fromstring(z.read("xl/workbook.xml"))
-        rels = ElementTree.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-        destino = {r.get("Id"): r.get("Target") for r in rels}
+        if "xl/sharedStrings.xml" in nombres:
+            compartidas = [_textos(c) for _a, c in _etiquetas(_xml(z, "xl/sharedStrings.xml"), "si")]
+        libro = _xml(z, "xl/workbook.xml")
+        rels = _xml(z, "xl/_rels/workbook.xml.rels")
+        destino = {}
+        for a, _c in _etiquetas(rels, "Relationship"):
+            at = _atributos(a)
+            destino[at.get("Id")] = at.get("Target", "")
         salida = []
-        for hoja in libro.find("m:sheets", _NS):
-            rid = hoja.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
-            ruta_hoja = destino.get(rid, "")
-            ruta_hoja = ruta_hoja.lstrip("/")
+        for a, _c in _etiquetas(libro, "sheet"):
+            at = _atributos(a)
+            rid = next((v for k, v in at.items() if ":" in k and k.split(":")[-1] == "id"), None)
+            ruta_hoja = (destino.get(rid) or "").lstrip("/")
             if not ruta_hoja.startswith("xl/"):
                 ruta_hoja = "xl/" + ruta_hoja
-            if ruta_hoja not in z.namelist():
+            if ruta_hoja not in nombres:
                 continue
-            raiz = ElementTree.fromstring(z.read(ruta_hoja))
             filas: List[List] = []
-            for fila in raiz.iter(f"{{{_NS['m']}}}row"):
+            for _af, contenido_fila in _etiquetas(_xml(z, ruta_hoja), "row"):
                 celdas: Dict[int, object] = {}
-                for c in fila.findall("m:c", _NS):
-                    v = c.find("m:v", _NS)
-                    tipo = c.get("t")
+                for ac, contenido in _etiquetas(contenido_fila, "c"):
+                    atc = _atributos(ac)
+                    tipo = atc.get("t")
+                    v = _etiquetas(contenido, "v")
+                    valor = html.unescape(v[0][1]) if v else None
                     if tipo == "inlineStr":
-                        texto = "".join(t.text or "" for t in c.iter(f"{{{_NS['m']}}}t"))
-                    elif v is None:
+                        texto = _textos(contenido)
+                    elif valor is None:
                         continue
                     elif tipo == "s":
-                        texto = compartidas[int(v.text)]
+                        texto = compartidas[int(valor)]
                     elif tipo in ("str", "b", "e"):
-                        texto = v.text or ""
+                        texto = valor
                     else:
                         try:
-                            texto = float(v.text)
+                            texto = float(valor)
                         except (TypeError, ValueError):
-                            texto = v.text or ""
-                    celdas[_col_indice(c.get("r", "A1"))] = texto
+                            texto = valor
+                    celdas[_col_indice(atc.get("r", "A1"))] = texto
                 if celdas:
                     filas.append([celdas.get(i, "") for i in range(max(celdas) + 1)])
-            salida.append((hoja.get("name", ""), filas))
+            salida.append((at.get("name", ""), filas))
         return salida
 
 
@@ -392,7 +423,7 @@ def _filas_numericas(lineas: Sequence[str], ancho: int) -> List[List[float]]:
 
 
 def _lineas_utiles(texto: str) -> List[str]:
-    return [l for l in (texto or "").replace("\ufeff", "").splitlines() if l.strip()]
+    return [lin for lin in (texto or "").replace("\ufeff", "").splitlines() if lin.strip()]
 
 
 def es_cropwat(texto: str) -> bool:

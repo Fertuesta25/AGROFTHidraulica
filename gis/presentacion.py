@@ -306,7 +306,7 @@ def _ancho_por_diametro(simbolo, diametros, minimo=0.45, maximo=1.5):
     try:
         simbolo.symbolLayer(0).setDataDefinedProperty(
             QgsSymbolLayer.Property.StrokeWidth if hasattr(QgsSymbolLayer, "Property")
-            else QgsSymbolLayer.PropertyStrokeWidth,
+            else getattr(QgsSymbolLayer, "PropertyStrokeWidth"),
             QgsProperty.fromExpression(expr))
     except (AttributeError, TypeError):
         pass
@@ -357,7 +357,7 @@ def _estilo_categorias(capa, campo, turnos, forma):
             try:
                 s.symbolLayer(0).setDataDefinedProperty(
                     QgsSymbolLayer.Property.StrokeWidth if hasattr(QgsSymbolLayer, "Property")
-                    else QgsSymbolLayer.PropertyStrokeWidth,
+                    else getattr(QgsSymbolLayer, "PropertyStrokeWidth"),
                     QgsProperty.fromExpression("if(\"tipo\" = 'portalateral', 0.7, 0.18)"))
             except (AttributeError, TypeError):
                 pass

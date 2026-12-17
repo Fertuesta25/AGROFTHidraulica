@@ -514,7 +514,7 @@ class GraficoBomba(QWidget):
         try:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
         except AttributeError:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(getattr(QPainter, "Antialiasing"))
         fm = QFontMetrics(p.font())
         alto_txt = fm.height()
         # 0.104: el nombre de la bomba va de título, arriba: al final de la curva
@@ -772,7 +772,7 @@ class GraficoNPSH(QWidget):
         try:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
         except AttributeError:
-            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(getattr(QPainter, "Antialiasing"))
         fm = QFontMetrics(p.font())
         alto_txt = fm.height()
         p.fillRect(0, 0, ancho, alto, QColor(estilo.color("fondo_grafico")))

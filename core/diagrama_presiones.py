@@ -27,7 +27,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from . import emisores as em
 from .red import Red, TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 LATERAL, PORTALATERAL = "lateral", "portalateral"
 #: Más puntos no se ven y cuestan: un lateral equivalente de muchos emisores se
@@ -254,7 +253,7 @@ class Superficie:
 
     @property
     def largo_lateral(self) -> float:
-        return max((l.diagrama.largo for l in self.laterales), default=0.0)
+        return max((lin.diagrama.largo for lin in self.laterales), default=0.0)
 
     def punto(self, p: Optional[Punto3D]):
         """(u, v con signo, presión) de un punto, para dibujarlo."""
@@ -347,7 +346,7 @@ def _unitario(nodo):
 
 
 def _diagrama_lateral(red: Red, su, padre, hijos, critico: str) -> Diagrama:
-    lat = next((l for l in su.laterales if critico in l.nodos), None)
+    lat = next((lin for lin in su.laterales if critico in lin.nodos), None)
     d = Diagrama(LATERAL, _nombre(su), entrada=lat.entrada if lat else "", nodo_critico=critico)
     if lat is None:
         d.notas.append(tr("No se encontró el lateral del emisor de menor presión."))
@@ -535,9 +534,9 @@ def _superficie(red: Red, su, padre, hijos, portal: Optional[Diagrama]) -> Super
             continue
         fin = d.puntos[-1].nodo or lat.nodos[-1]
         lado = _lado(red, a, b, lat.entrada, fin) if a != b else (
-            1 if sum(1 for l in sup.laterales if l.u == 0.0) % 2 == 0 else -1)
+            1 if sum(1 for lin in sup.laterales if lin.u == 0.0) % 2 == 0 else -1)
         sup.laterales.append(LateralEnSuperficie(posiciones[lat.entrada], lado, d))
-    sup.laterales.sort(key=lambda l: (l.u, l.lado))
+    sup.laterales.sort(key=lambda lin: (lin.u, lin.lado))
     if not sup.laterales:
         sup.notas.append(tr("No hay laterales calculados en esta subunidad."))
         return sup
@@ -547,8 +546,8 @@ def _superficie(red: Red, su, padre, hijos, portal: Optional[Diagrama]) -> Super
 
     puntos: List[Punto3D] = []
     peso_total, suma = 0.0, 0.0
-    for i, l in enumerate(sup.laterales):
-        for j, pt in enumerate(l.diagrama.puntos):
+    for i, lin in enumerate(sup.laterales):
+        for j, pt in enumerate(lin.diagrama.puntos):
             if pt.q_salida is None:
                 continue
             puntos.append(Punto3D(i, j, pt.presion, pt.q_salida))
@@ -569,7 +568,7 @@ def _superficie(red: Red, su, padre, hijos, portal: Optional[Diagrama]) -> Super
         sup.qm = sum(p.q * max(1, sup.laterales[p.lateral].diagrama.puntos[p.punto].n)
                      for p in con_q) / peso_total
     # hol: el lateral cuya entrada está a la presión media de las entradas
-    entradas = [l.diagrama.p_entrada for l in sup.laterales]
+    entradas = [lin.diagrama.p_entrada for lin in sup.laterales]
     media = sum(entradas) / len(entradas)
     sup.hol = min(range(len(entradas)), key=lambda i: abs(entradas[i] - media))
     # como en la figura de los textos, hm se marca sobre el lateral de hol (el
@@ -701,17 +700,17 @@ def malla_presiones(s: Superficie, filas_max: int = 40,
     más corto que su vecino, esa celda no se dibuja."""
     if s is None or len(s.laterales) < 2:
         return []
-    largo = max(l.diagrama.largo for l in s.laterales) or 1.0
+    largo = max(lin.diagrama.largo for lin in s.laterales) or 1.0
     vs = [largo * k / columnas for k in range(columnas + 1)]
     celdas: List[CeldaMalla] = []
-    for lado in sorted({l.lado for l in s.laterales}):
-        filas = [l for l in s.laterales if l.lado == lado]
+    for lado in sorted({lin.lado for lin in s.laterales}):
+        filas = [lin for lin in s.laterales if lin.lado == lado]
         if len(filas) < 2:
             continue
         if len(filas) > filas_max:
             paso = (len(filas) - 1) / (filas_max - 1)
             filas = [filas[round(k * paso)] for k in range(filas_max)]
-        rejilla = [[_presion_en(l.diagrama, v) for v in vs] for l in filas]
+        rejilla = [[_presion_en(lin.diagrama, v) for v in vs] for lin in filas]
         for i in range(len(filas) - 1):
             u0, u1 = filas[i].u, filas[i + 1].u
             for k in range(columnas):
@@ -736,7 +735,7 @@ def curvas_de_nivel(s: Superficie, intervalo: float = 1.0,
     """
     if s is None or len(s.laterales) < 2:
         return None
-    cotas = [pt.cota for l in s.laterales for pt in l.diagrama.puntos]
+    cotas = [pt.cota for lin in s.laterales for pt in lin.diagrama.puntos]
     lo, hi = min(cotas), max(cotas)
     if hi - lo < 1e-3:
         return None
@@ -756,13 +755,13 @@ def curvas_de_nivel(s: Superficie, intervalo: float = 1.0,
         intervalo = {1.0: 2.0, 2.0: 5.0}.get(intervalo, intervalo * 2)
     res = CurvasDeNivel(intervalo, cota_min=lo, cota_max=hi)
     niveles = interiores(intervalo)
-    largo = max(l.diagrama.largo for l in s.laterales) or 1.0
+    largo = max(lin.diagrama.largo for lin in s.laterales) or 1.0
     vs = [largo * k / columnas for k in range(columnas + 1)]
-    for lado in sorted({l.lado for l in s.laterales}):
-        filas = [l for l in s.laterales if l.lado == lado]
+    for lado in sorted({lin.lado for lin in s.laterales}):
+        filas = [lin for lin in s.laterales if lin.lado == lado]
         if len(filas) < 2:
             continue
-        rejilla = [[_cota_en(l.diagrama, v) for v in vs] for l in filas]
+        rejilla = [[_cota_en(lin.diagrama, v) for v in vs] for lin in filas]
         for i in range(len(filas) - 1):
             u0, u1 = filas[i].u, filas[i + 1].u
             for k in range(columnas):
@@ -790,8 +789,8 @@ def texto_superficie(s: Optional[Superficie]) -> str:
     partes = []
     if s.portalateral is not None and s.portalateral.tuberias:
         partes.append(tr("Portalateral: {s_portalateral_tex}").format(s_portalateral_tex=s.portalateral.texto_tuberias()))
-    largos = sorted({round(l.diagrama.largo, 1) for l in s.laterales})
-    tubos = sorted({t.con_di for l in s.laterales for t in l.diagrama.tuberias})
+    largos = sorted({round(lin.diagrama.largo, 1) for lin in s.laterales})
+    tubos = sorted({t.con_di for lin in s.laterales for t in lin.diagrama.tuberias})
     if tubos:
         rango = (f"L = {largos[0]:.1f} m" if len(largos) == 1 else
                  tr("L de {largos_0:.1f} a {largos_1:.1f} m").format(largos_0=largos[0], largos_1=largos[-1]))

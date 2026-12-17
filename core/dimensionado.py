@@ -26,7 +26,6 @@ from . import hidraulica as hyd
 from .catalogo import CatalogoTuberias, Emisor, Tuberia
 from .red import ParametrosProyecto, Red, TipoNodo
 from .i18n import tr
-from .i18n import tr
 
 
 # ---------------------------------------------------------------------------

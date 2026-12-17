@@ -207,7 +207,7 @@ def diseno_hidraulico(red, subunidades, plan=None) -> List[FilaDiseno]:
             area = area * su.n_emisores / total
         q_med = su.q_med_lh or su.q_nom_lh or 0.0
         validos = [lat for lat in su.laterales if lat.n_emisores > 0 and lat.longitud > 0]
-        largo = max(validos, key=lambda l: l.longitud) if validos else None
+        largo = max(validos, key=lambda lin: lin.longitud) if validos else None
         tramos_lat = {t for lat in su.laterales for t in lat.tramos}
         portal = 0.0
         for tid in su.tramos:

@@ -11,6 +11,8 @@ algoritmo de Procesos.
 
 from __future__ import annotations
 
+import contextlib
+
 import os
 
 from qgis.core import (
@@ -475,12 +477,10 @@ class Memoria(_Base):
         etiqueta = self._calcular(red, parameters, context, feedback)
         tiempo = self.parameterAsDouble(parameters, self.TIEMPO, context)
         titulo = autor = ""
-        try:
+        with contextlib.suppress(Exception):          # sin proyecto
             proyecto = context.project()
             titulo = proyecto.title() or proyecto.baseName() or ""
             autor = proyecto.metadata().author() or ""
-        except Exception:  # noqa: BLE001  sin proyecto
-            pass
         html = memoria_mod.componer(memoria_mod.DatosMemoria(
             red=red, motor=etiqueta, tiempo_cierre=tiempo, proyecto=titulo, autor=autor,
         ))

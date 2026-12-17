@@ -30,7 +30,6 @@ from .presiones import (alivios_de, pn_mca, presiones_estaticas, texto_alivios,
                         velocidades_de_cierre)
 from .red import TipoNodo, TipoTramo
 from .i18n import tr
-from .i18n import tr
 
 #: margen del tarado sobre la presión de marcha: el mayor de los dos
 MARGEN = 0.10          # fracción

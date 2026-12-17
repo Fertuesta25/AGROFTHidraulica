@@ -35,7 +35,6 @@ from .dimensionado import (
 from .hidraulica import presion_admisible_20pct
 from .red import ParametrosProyecto, Red, TipoNodo, TipoTramo
 from .i18n import tr as traducir
-from .i18n import tr as traducir
 
 
 @dataclass

@@ -457,7 +457,7 @@ def _planificar_laterales(
         plan.caudal.append(q)
 
     if sector is not None:
-        medidos = [l for d in plan.largos for l in d.values()]
+        medidos = [lin for d in plan.largos for lin in d.values()]
         if medidos and (max(medidos) - min(medidos)) > 0.05:
             plan.mensajes.append(
                 tr("Laterales ajustados a la subunidad «{sector_nombre_or_s}»: entre {min_medidos:.1f} y {max_medidos:.1f} m").format(sector_nombre_or_s=sector.nombre or 's/n', min_medidos=min(medidos), max_medidos=max(medidos))

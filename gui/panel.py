@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from ..core.registro import silenciado
 
 import os
@@ -2502,13 +2504,11 @@ class PanelHidraulica(QDockWidget):
         return True
 
     def _padre_dialogos(self):
-        try:
+        with contextlib.suppress(Exception):          # sin QGIS (pruebas) o sin ventana
             from qgis.utils import iface
 
             if iface is not None and iface.mainWindow() is not None:
                 return iface.mainWindow()
-        except Exception:  # noqa: BLE001  sin QGIS (pruebas) o sin ventana
-            pass
         return self
 
     #: Presión de trabajo que se preselecciona cuando el usuario cambia de

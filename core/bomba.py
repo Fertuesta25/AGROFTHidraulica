@@ -40,7 +40,6 @@ PASO_MONOTONO = 0.001
 # la pérdida de carga 9.80665, dos cálculos del mismo proyecto no cuadrarían
 from .hidraulica import G, RHO   # noqa: F401
 from .i18n import tr
-from .i18n import tr
 
 
 # ---------------------------------------------------------------------------
@@ -1072,7 +1071,7 @@ def curvas_desde_csv(texto: str) -> Tuple[List[CurvaBomba], List[str]]:
     Devuelve (curvas, avisos).
     """
     avisos: List[str] = []
-    lineas = [l for l in (texto or "").splitlines() if l.strip()]
+    lineas = [lin for lin in (texto or "").splitlines() if lin.strip()]
     if not lineas:
         return [], ["El archivo está vacío."]
     cab = lineas[0]

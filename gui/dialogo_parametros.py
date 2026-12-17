@@ -72,7 +72,7 @@ def _desplazable(w):
     try:
         area.setFrameShape(QScrollArea.Shape.NoFrame)
     except AttributeError:                              # PyQt5
-        area.setFrameShape(QScrollArea.NoFrame)
+        area.setFrameShape(getattr(QScrollArea, "NoFrame"))
     return area
 
 

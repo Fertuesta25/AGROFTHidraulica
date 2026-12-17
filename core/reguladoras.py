@@ -40,7 +40,6 @@ from typing import Dict, List, Optional, Sequence
 from . import hidraulica as hyd
 from .red import Nodo, Red, TipoNodo, TipoTramo, TipoValvula, Tramo
 from .i18n import tr
-from .i18n import tr
 
 UMBRAL_M = 2.0
 #: Lo que se suma a la presión necesaria antes de redondear, en emisores que

@@ -41,7 +41,6 @@ from . import hidraulica as hyd
 from .catalogo import CatalogoTuberias, Tuberia
 from .red import ParametrosProyecto, Red, TipoNodo, TipoTramo
 from .i18n import tr as traducir
-from .i18n import tr as traducir
 
 TIPOS_CONDUCCION = (TipoTramo.MATRIZ, TipoTramo.SECUNDARIA, TipoTramo.IMPULSION)
 

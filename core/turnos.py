@@ -42,7 +42,6 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .i18n import tr
-from .i18n import tr
 
 #: Marca del emisor que no cae en ninguna subunidad. No es una subunidad: es la razón
 #: por la que la tubería que lo alimenta no se puede cerrar en ningún turno.
