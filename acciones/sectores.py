@@ -97,6 +97,9 @@ class AccionesSectores:
             return
         if hasattr(self.panel, "recargar_capas_referencia"):
             self.panel.recargar_capas_referencia()
+        if self._probar_qgis(tr("Subunidad de riego"), self._tras_dibujar(self._crear_sector),
+                             tipo="poligono", capa=self._buscar_capa_sectores()):
+            return
         self.herramienta = HerramientaSector(
             self.canvas, self._tras_dibujar(self._crear_sector), **self._opciones_sector())
         self._usar_herramienta(self.herramienta)
@@ -1289,8 +1292,11 @@ class AccionesSectores:
         return replace(cfg, sector=poligono, **extra)
 
 
-    def _sector_para(self, coords):
-        """(polígono, retiro) de la subunidad que corresponde al trazo, según el combo."""
+    def _sector_para(self, coords, avisar: bool = True):
+        """(polígono, retiro) de la subunidad que corresponde al trazo, según el combo.
+
+        `avisar=False` para la vista previa, que pregunta a cada movimiento del
+        ratón y no puede llenar el panel de mensajes."""
         eleccion = self.panel.sector_elegido()
         if eleccion is None:
             return None, 0.0
@@ -1298,7 +1304,8 @@ class AccionesSectores:
         if capa is None:
             if eleccion == "auto":
                 return None, 0.0
-            self.panel.mensaje(tr("No encuentro la capa de subunidades."), "aviso")
+            if avisar:
+                self.panel.mensaje(tr("No encuentro la capa de subunidades."), "aviso")
             return None, 0.0
         # el trazo viene en el CRS de la red; el sector puede estar en otro
         hacia_capa = sectores_mod.transformacion(self._crs_red(), capa.crs())
@@ -1308,6 +1315,8 @@ class AccionesSectores:
         if eleccion == "auto":
             feature = sectores_mod.sector_del_trazo(capa, coords_capa)
             if feature is None:
+                if not avisar:
+                    return None, 0.0
                 self.panel.mensaje(
                     tr("El trazo no cae sobre ninguna subunidad: se usa el largo fijo. "
                     "Dibuje la subunidad primero o elíjala en la lista."),
@@ -1317,7 +1326,15 @@ class AccionesSectores:
         else:
             feature = sectores_mod.por_fid(capa, eleccion)
             if feature is None:
-                self.panel.mensaje(tr("La subunidad elegida ya no está en la capa."), "aviso")
+                # el fid cambia al guardar una capa en edición: se vuelve a leer la
+                # lista y la subunidad se reconoce por su nombre (0.138.0)
+                self.recargar_sectores(avisar=False)
+                eleccion = self.panel.sector_elegido()
+                if isinstance(eleccion, int):
+                    feature = sectores_mod.por_fid(capa, eleccion)
+            if feature is None:
+                if avisar:
+                    self.panel.mensaje(tr("La subunidad elegida ya no está en la capa."), "aviso")
                 return None, 0.0
         punto = QgsPointXY(*coords_capa[0]) if coords_capa else None
         return (

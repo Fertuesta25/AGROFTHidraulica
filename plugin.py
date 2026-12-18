@@ -29,7 +29,7 @@ from typing import Optional
 from qgis.PyQt.QtWidgets import QApplication
 from qgis.core import QgsProject, QgsVectorLayer
 
-from .compat import CURSOR_ESPERA, DOCK_DERECHA, vivo
+from .compat import CURSOR_ESPERA, vivo
 from .core import sectorizar as sec_mod
 from .core.red import Tanque
 from .gis import capas as capas_mod
@@ -191,7 +191,10 @@ class AgroftHidraulica(
         self._registrar_buscador()
 
         self.panel = PanelHidraulica(self.iface, self.iface.mainWindow())
-        self.iface.addDockWidget(DOCK_DERECHA, self.panel)
+        # donde estuvo la última vez: su lado, suelto o en pestaña con los demás
+        from .gui import ubicacion_panel
+
+        ubicacion_panel.colocar(self.iface, self.panel)
         self.panel.hide()
 
         # el panel se quedó con los parámetros; las acciones viven en la barra.
@@ -199,11 +202,14 @@ class AgroftHidraulica(
         p = self.panel
         p.recargarSectores.connect(self.recargar_sectores)
         p.comprobarMotor.connect(self.comprobar_motor)
+        p.ayudaMotor.connect(self.ayuda_motor)
+        p.traerAgronomia.connect(self.traer_agronomia)
         p.abrirFichaBomba.connect(self.abrir_ficha_bomba)
         p.elegirEtiquetas.connect(self.configurar_etiquetas)
         p.alternarFlechas.connect(self.alternar_flechas)
         p.pedirAccion.connect(self.despachar)
         p.terminarHerramienta.connect(self.terminar_herramienta)
+        p.chk_digitalizacion_qgis.toggled.connect(self._cambio_digitalizacion)
         self._montar_resultados()
         self._conectar_presentacion()
         self._conectar_catalogo_bombas()
@@ -291,6 +297,8 @@ class AgroftHidraulica(
             pass
 
     def unload(self):
+        if vivo(getattr(self, "panel", None)) and not self.panel.isHidden():
+            self._guardar_ubicacion_panel()
         # 1. señales del proyecto: primero, para que nada dispare sobre widgets
         #    que estamos por destruir
         self._desconectar_proyecto()
@@ -362,16 +370,62 @@ class AgroftHidraulica(
         if not vivo(self.panel):
             return
         if visible is None:
-            visible = not self.panel.isVisible()
+            # detrás de otra pestaña no se ve, pero está abierto: el botón lo
+            # trae al frente en vez de cerrarlo (0.141.1)
+            visible = not self._panel_al_frente()
         if visible:
             self.panel.recargar_dem()
             self.recargar_sectores(avisar=False)
             self.refrescar_estado()
             self.panel.show()
+            self._traer_panel()
             self._detectar_motor()
         else:
+            self._guardar_ubicacion_panel()
             self.enganche.restaurar()
             self.panel.hide()
+
+    def _panel_al_frente(self) -> bool:
+        """¿Se ve el panel? Abierto pero detrás de la pestaña de otro panel, no."""
+        if self.panel.isHidden() or not self.panel.isVisible():
+            return False
+        try:
+            return not self.panel.visibleRegion().isEmpty()
+        except (AttributeError, RuntimeError):
+            return True
+
+    def _traer_panel(self):
+        """Al frente: si comparte pestañas con otros paneles, su pestaña pasa a ser
+        la visible, y si va suelto, su ventana queda encima."""
+        from .gui import ubicacion_panel
+
+        try:
+            ubicacion_panel.traer(self.panel)
+            self.panel.activateWindow()
+        except (AttributeError, RuntimeError):
+            pass
+
+    def _guardar_ubicacion_panel(self):
+        from .gui import ubicacion_panel
+
+        try:
+            ubicacion_panel.guardar(self.iface.mainWindow(), self.panel)
+        except (AttributeError, RuntimeError):
+            pass
+
+    def _mostrar_panel_de_herramienta(self, clave: str):
+        """Al tomar una herramienta de dibujo, su panel tiene que verse: se abre si
+        estaba cerrado y se trae al frente si compartía pestaña con otro (0.141.0)."""
+        if not vivo(self.panel) or clave not in getattr(self.panel, "PAGINAS", {}):
+            return
+        from .gui import ubicacion_panel
+
+        try:
+            if self.panel.isHidden():
+                self.alternar_panel(True)
+            ubicacion_panel.traer(self.panel)
+        except Exception:  # noqa: BLE001 - abrir el panel no puede impedir dibujar
+            silenciado()
 
     # ------------------------------------------------------------------
     # despacho de la barra
@@ -402,6 +456,8 @@ class AgroftHidraulica(
         "cotas": "muestrear_cotas",
         "enganche": "comprobar_enganche",
         "autoprueba": "autoprueba",
+        "proyecto_ejemplo": "proyecto_ejemplo",
+        "ayuda_motor": "ayuda_motor",
         "agronomia": "abrir_agronomia",
         "ficha_bomba": "abrir_ficha_bomba",
         "insertar_bomba": "insertar_bomba",
@@ -492,6 +548,7 @@ class AgroftHidraulica(
             return
         if clave in self._claves_herramienta():
             self._clave_activa = clave
+            self._mostrar_panel_de_herramienta(clave)
         elif clave != "panel":
             # una acción de ventana no puede dejar corriendo la herramienta
             # anterior: si no, se pide «Repetir lateral», sale su diálogo y el
@@ -553,6 +610,9 @@ class AgroftHidraulica(
                     funcion()
                 except (RuntimeError, TypeError):
                     pass
+        recordar = getattr(self, "_recordar_guardar", None)
+        if recordar is not None:
+            recordar(herramienta)
 
     def _claves_herramienta(self):
         from .gui.barra import HERRAMIENTAS

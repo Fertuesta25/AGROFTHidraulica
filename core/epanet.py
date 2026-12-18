@@ -183,28 +183,11 @@ def limpiar_cache_motor() -> None:
 
 
 def instrucciones_instalacion() -> str:
-    """Cómo instalar el motor en este sistema, con la ruta real del intérprete.
+    """Cómo instalar epyt, en texto plano (el diálogo lo da con botón de copiar)."""
+    from . import motor_ayuda as ayuda
 
-    `sys.executable` en QGIS para Windows apunta a qgis-bin.exe, no a python.exe:
-    el clásico `pip.main(...)` o `sys.executable -m pip` falla o instala en el
-    sitio equivocado. Por eso se resuelve el intérprete a partir de sys.prefix.
-    """
-    import sys
-
-    nombre = "python.exe" if os.name == "nt" else "python3"
-    candidatos = [
-        os.path.join(getattr(sys, "prefix", ""), nombre),
-        os.path.join(getattr(sys, "base_prefix", ""), nombre),
-        os.path.join(getattr(sys, "prefix", ""), "bin", nombre),
-    ]
-    interprete = next((c for c in candidatos if c and os.path.isfile(c)), nombre)
-    if os.name == "nt":
-        return (
-            tr("Abra el «OSGeo4W Shell» desde el menú de inicio, dentro del grupo de QGIS, y ejecute:\n    python -m pip install --user epyt\nDespués reinicie QGIS.\n\nUse epyt, no owa-epanet: owa-epanet no publica ruedas precompiladas y pip intenta compilarlo, lo que exige Visual Studio. epyt es Python puro y trae el binario de EPANET 2.3.5 dentro del paquete.\n\nAlternativa desde esta misma consola:\n    import subprocess; subprocess.run([r\"{interprete}\", \"-m\", \"pip\", \"install\", \"--user\", \"epyt\"])").format(interprete=interprete)
-        )
-    return (
-        tr("Ejecute en una terminal:\n    {interprete} -m pip install --user epyt\nDespués reinicie QGIS. (owa-epanet es más ligero pero se compila desde el código fuente; epyt trae el binario ya hecho.)").format(interprete=interprete)
-    )
+    return (ayuda.resumen_sin_motor() + "\n" + ayuda.donde_ejecutar() + "\n    "
+            + ayuda.comando() + "\n" + tr("Después reinicie QGIS."))
 
 
 @dataclass

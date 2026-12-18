@@ -313,6 +313,21 @@ ACCIONES: List[Accion] = [
         "Crea red_nodos, red_tramos y riego_sectores en un GeoPackage.",
     ),
     Accion(
+        "proyecto_ejemplo",
+        "Proyecto de ejemplo (6 ha)…",
+        "subunidad",
+        "Crea un proyecto nuevo con un fundo de 6 ha en 4 subunidades de 1,5 ha, "
+        "cada una en su turno, con reservorio, bomba, matriz y goteo ya dibujados. "
+        "Para aprender el plugin o probarlo sin tocar un proyecto propio.",
+    ),
+    Accion(
+        "ayuda_motor",
+        "Motor EPANET (opcional)…",
+        "epanet",
+        "Dice qué motor de cálculo usa el plugin y, si falta EPANET, cómo "
+        "instalarlo (paquete epyt) y cuándo conviene.",
+    ),
+    Accion(
         "crear_sectores",
         "Crear capa de subunidades",
         "sector",
@@ -727,8 +742,8 @@ ETAPAS = (
     )),
     ("proyecto", "&Proyecto", (
         "panel", "parametros", "|",
-        "crear_capas", "crear_sectores", "crear_lotes", "ordenar_capas", "|",
-        "sanear", "formularios", "autoprueba",
+        "crear_capas", "proyecto_ejemplo", "crear_sectores", "crear_lotes", "ordenar_capas", "|",
+        "sanear", "formularios", "ayuda_motor", "autoprueba",
     )),
 )
 

@@ -520,6 +520,71 @@ def punto_del_hidrante(polilinea: Sequence[geo.Punto], cfg: ConfigPortalateral):
 _LADO_OPUESTO = {"izq": "der", "der": "izq"}
 
 
+@dataclass
+class VistaPortalateral:
+    """Lo que saldría de un trazo de portalateral, sin escribir nada (0.140.0).
+
+    Para la vista previa mientras se dibuja: los laterales (segmentos de la
+    salida a su extremo), dónde cae el hidrante y cuántas salidas hay.
+    """
+
+    laterales: List[Tuple[geo.Punto, geo.Punto]] = field(default_factory=list)
+    hidrante: Optional[geo.Punto] = None
+    salidas: int = 0
+
+
+def vista_portalateral(polilinea: Sequence[geo.Punto], cfg: ConfigPortalateral) -> VistaPortalateral:
+    """Los laterales que generaría `generar_portalateral` con este trazo.
+
+    Sigue los mismos pasos: el hidrante al inicio, al final o al centro (dos
+    ramas), el recorte del trazo a la subunidad, las salidas por línea de
+    cultivo y el largo de cada lateral medido contra el lindero. No dimensiona
+    ni crea nodos, así que se puede llamar a cada movimiento del ratón.
+    """
+    vista = VistaPortalateral()
+    puntos = [tuple(p) for p in polilinea]
+    if len(puntos) < 2 or geo.longitud(puntos) <= 0:
+        return vista
+    modo = getattr(cfg, "hidrante", HIDRANTE_INICIO)
+    opuesto = replace(cfg, lados=_LADO_OPUESTO.get(cfg.lados, cfg.lados))
+    ramas: List[Tuple[List[geo.Punto], ConfigPortalateral]] = [(puntos, cfg)]
+    if modo == HIDRANTE_FINAL:
+        ramas = [(list(reversed(puntos)), opuesto)]
+    elif modo == HIDRANTE_CENTRO:
+        s = corte_al_centro(puntos, cfg)
+        if s is not None:
+            antes, despues = geo.partir_en(puntos, s)
+            ramas = [(list(reversed(antes)), opuesto), (list(despues), cfg)]
+    vista.hidrante = tuple(ramas[0][0][0])
+    cl = cfg.config_lateral
+    por_linea = max(1, int(getattr(cfg, "laterales_por_linea", 1) or 1))
+    for i, (rama, c) in enumerate(ramas):
+        sector = c.sector
+        if sector is not None and c.recortar_al_sector:
+            recortada = geo.recortar_al_poligono(rama, sector, 0.0)
+            if len(recortada) >= 2:
+                rama = recortada
+        if i == 0:
+            vista.hidrante = tuple(rama[0])       # el trazo recortado arranca en el hidrante
+        if len(rama) < 2 or geo.longitud(rama) <= 0:
+            continue
+        salidas = geo.salidas_por_linea(rama, c.separacion_laterales, por_linea,
+                                        c.entre_laterales)
+        if not salidas or cl is None or not c.generar_laterales:
+            vista.salidas += len(salidas)
+            continue
+        lados = ["izq", "der"] if c.lados in ("ambos", "auto") else [c.lados]
+        plan = _planificar_laterales(salidas, rama, lados, c, cl, sector)
+        for (s, pt), largos in zip(salidas, plan.largos):
+            if not largos:
+                continue
+            vista.salidas += 1
+            direccion = geo.direccion_en(rama, s)
+            for lado, largo in largos.items():
+                vista.laterales.append((tuple(pt), geo.perpendicular(pt, direccion, largo, lado)))
+    return vista
+
+
 def generar_portalateral(
     capa_nodos: QgsVectorLayer,
     capa_tramos: QgsVectorLayer,

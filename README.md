@@ -14,7 +14,7 @@ ni de la zona.
 
 | | |
 |---|---|
-| **Versión** | 0.135.0 (experimental) |
+| **Versión** | 0.136.0 |
 | **QGIS** | 3.28 o posterior (PyQt5) y 4.x (PyQt6) |
 | **Motor hidráulico** | EPANET 2.3 vía `epyt` (el recomendado y el probado en QGIS); sin él, solver interno para redes ramificadas |
 | **Licencia** | GPL v3 |
@@ -120,7 +120,7 @@ ni de la zona.
    `agroft_hidraulica` antes de copiarla.
 2. Reinicie QGIS y active **AGROFT Riego** en el administrador de
    complementos.
-3. Instale el motor EPANET (recomendado). En Windows, abra el *OSGeo4W Shell*
+3. Si quiere, instale el motor EPANET (opcional). En Windows, abra el *OSGeo4W Shell*
    del grupo de QGIS en el menú de inicio y ejecute:
 
    ```
@@ -129,6 +129,8 @@ ni de la zona.
 
    Reinicie QGIS. Sin motor, el plugin funciona igual con su solver interno,
    que resuelve redes ramificadas, que son casi todas las de riego.
+   **Proyecto → Motor EPANET (opcional)** explica para qué sirve y trae el
+   comando listo para copiar.
 
 El proyecto de QGIS tiene que estar en un **CRS proyectado en metros** (por
 ejemplo UTM 18S, EPSG:32718). Los detalles, las alternativas a `epyt` y qué
@@ -139,6 +141,11 @@ hacer si algo no carga están en [Instalación y requisitos](docs/instalacion.md
 La barra va por familias y el panel **Diseño** enseña las opciones de la
 herramienta activa; sin herramienta, dice cómo va el proyecto y cuál es el
 siguiente paso.
+
+Para verlo funcionar sin dibujar nada, **Proyecto → Proyecto de ejemplo
+(6 ha)** abre un proyecto nuevo con un fundo de 6 ha en cuatro subunidades de
+1,5 ha, cada una en su turno, con el reservorio, la bomba, la matriz y el goteo
+ya dibujados. Pulse F9 y verá los cuatro turnos calculados.
 
 1. **Proyecto → Crear capas del proyecto.** Genera un GeoPackage con los
    nodos, los tramos y las subunidades de riego.
@@ -178,11 +185,13 @@ La guía completa, paso a paso y con cada herramienta, está en
 
 ## Estado del proyecto
 
-El plugin es **experimental**. El núcleo de cálculo está cubierto por más de
+Desde la 0.136.0 el plugin deja de ser experimental. El núcleo de cálculo está cubierto por más de
 2 600 pruebas, varias contrastadas contra EPANET real y contra `refet` y `pyet`
 para la evapotranspiración, y se ha usado en QGIS 4.2 y 4.4 sobre Windows con
 redes de más de mil nodos (la autoprueba pasa entera en QGIS 4.4.0 con Qt
-6.11, Python 3.12 y epyt 2.3.5.4). Aun así, la interfaz necesita más uso dentro de QGIS, y los
+6.11, Python 3.12 y epyt 2.3.5.4). En un proyecto real de 48 ha (más de 5 500
+nodos, cuatro turnos) el solver interno y EPANET dieron las mismas presiones con
+menos de 2 cm de diferencia por emisor. Aun así, los
 resultados de un diseño real deben revisarse con criterio de ingeniero antes
 de firmarlo.
 

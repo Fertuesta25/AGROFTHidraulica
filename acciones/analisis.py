@@ -3016,7 +3016,24 @@ class AccionesAnalisis:
             )
         else:
             self.panel.mensaje(info.detalle, "aviso")
-            self.panel.mensaje(epanet_mod.instrucciones_instalacion(), "info")
+            self.ayuda_motor()
+
+    def ayuda_motor(self):
+        """Para qué sirve EPANET y cómo instalarlo, con el comando para copiar."""
+        from ..gui.dialogo_motor import DialogoMotor
+
+        def comprobar() -> str:
+            epanet_mod.limpiar_cache_motor()
+            self._detectar_motor()
+            info = epanet_mod.detectar_motor()
+            if info.disponible:
+                return tr("Motor encontrado: {info_detalle}").format(info_detalle=info.detalle)
+            return tr("Todavía no se encuentra. Si ya lo instaló, reinicie QGIS y vuelva a comprobar.")
+
+        info = epanet_mod.detectar_motor()
+        estado = (tr("Motor encontrado: {info_detalle}").format(info_detalle=info.detalle)
+                  if info.disponible else None)
+        DialogoMotor(self.panel, estado or "", comprobar).exec()
 
 
     def _detectar_motor(self):
@@ -3026,8 +3043,14 @@ class AccionesAnalisis:
         except Exception as exc:  # noqa: BLE001
             self.panel.lbl_motor.setText(tr("No se pudo comprobar el motor: {exc}").format(exc=exc))
             return
+        boton = getattr(self.panel, "btn_ayuda_motor", None)
+        if boton is not None:
+            boton.setVisible(not info.disponible)
         if not info.disponible:
-            self.panel.lbl_motor.setText(info.detalle)
+            from ..core import motor_ayuda
+
+            self.panel.lbl_motor.setText(motor_ayuda.resumen_sin_motor())
+            self.panel.lbl_motor.setToolTip(info.detalle)
             return
         version = epanet_mod.version_del_motor(info.clase)
         self.panel.lbl_motor.setText(

@@ -37,6 +37,51 @@ from ..gui.herramientas import (
     HerramientaValvula,
 )
 from .comun import _tabla_telescopica, paso_deshacible
+
+
+def resumen_portalateral(cfg, coords, vista=None) -> str:
+    """«Portalateral 48.0 m · 6 salidas · 12 laterales · hidrante al centro».
+
+    Con la `vista` previa (la planificación contra la subunidad) los números
+    son los exactos. Sin ella, y con los laterales en automático, el número es
+    el máximo: los que caen fuera de la subunidad los descarta el generador.
+    """
+    from ..core import geometria as geo
+
+    largo = geo.longitud(list(coords)) if len(coords) > 1 else 0.0
+    hidrante = {"final": tr("al final"), "centro": tr("al centro")}.get(
+        getattr(cfg, "hidrante", "inicio"), tr("al inicio"))
+    if vista is not None and (vista.laterales or vista.salidas):
+        return tr("Portalateral {largo:.1f} m · {n} salidas · {cuantos} · hidrante {hidrante}").format(
+            largo=largo, n=vista.salidas,
+            cuantos=tr("{n} laterales").format(n=len(vista.laterales)), hidrante=hidrante)
+    sep = getattr(cfg, "separacion_laterales", 0.0) or 1.0
+    n = geo.n_puntos_espaciados(largo, sep)
+    por_linea = max(1, int(getattr(cfg, "laterales_por_linea", 1) or 1))
+    lados = getattr(cfg, "lados", "ambos")
+    laterales = n * por_linea * (1 if lados in ("izq", "der") else 2)
+    cuantos = (tr("hasta {n} laterales").format(n=laterales) if lados == "auto"
+               else tr("{n} laterales").format(n=laterales))
+    return tr("Portalateral {largo:.1f} m · {n} salidas · {cuantos} · hidrante {hidrante}").format(
+        largo=largo, n=n, cuantos=cuantos, hidrante=hidrante)
+
+
+def resumen_lateral(cfg, coords) -> str:
+    """«Lateral 30.0 m · 60 emisores · 0.10 m3/h»."""
+    from ..core import geometria as geo
+
+    largo = geo.longitud(list(coords)) if len(coords) > 1 else 0.0
+    n = geo.n_puntos_espaciados(largo, getattr(cfg, "separacion", 1.0) or 1.0)
+    emisor = getattr(cfg, "emisor", None)
+    q = n * emisor.q_nom_lh / 1000.0 if emisor is not None else 0.0
+    return tr("Lateral {largo:.1f} m · {n} emisores · {q:.2f} m3/h").format(largo=largo, n=n, q=q)
+
+
+def _tecla_h():
+    """La tecla H (cambia el hidrante del portalateral), en Qt5 o Qt6."""
+    from qgis.PyQt.QtCore import Qt
+
+    return getattr(getattr(Qt, "Key", Qt), "Key_H")
 from ..core.i18n import tr
 
 
@@ -246,10 +291,20 @@ class AccionesDibujo:
         # en el autoensamblado de QGIS (el de sus propias herramientas de
         # edición) entran también las capas del cultivo
         capas = capas + [c for c in self._capas_de_siembra() if c not in capas]
+        todas = bool(self.panel.enganche_a_todas())
+        if self._digitalizar_con_qgis():
+            # con la digitalización de QGIS no hay enganche propio detrás: la capa
+            # de referencia del panel entra en el de QGIS, y el fundo, que se
+            # calca de lo que haya, engancha a todas las capas visibles
+            referencia = (self.panel.capa_referencia_sector()
+                          if hasattr(self.panel, "capa_referencia_sector") else None)
+            if vivo(referencia) and referencia not in capas:
+                capas.append(referencia)
+            todas = todas or getattr(self, "_clave_activa", None) == "lote"
         tolerancia = self.panel.tolerancia_enganche()
         primera_vez = not self.enganche.activo
         avisos = self.enganche.activar(
-            capas, tolerancia, todas_las_capas=self.panel.enganche_a_todas(),
+            capas, tolerancia, todas_las_capas=todas,
             centros=self.panel.enganche_a_centros(),
         )
         if avisos:
@@ -266,7 +321,9 @@ class AccionesDibujo:
         Se compara por clase y no por identidad: la señal entrega el puntero de
         C++ y no siempre vuelve envuelto en el mismo objeto de Python.
         """
-        if isinstance(nueva, (HerramientaPolilinea, HerramientaPunto)):
+        from ..gui.captura_qgis import CLASES as CAPTURAS_QGIS
+
+        if isinstance(nueva, (HerramientaPolilinea, HerramientaPunto) + CAPTURAS_QGIS):
             return
         self.enganche.restaurar()
         self._clave_activa = None
@@ -312,6 +369,9 @@ class AccionesDibujo:
         if not self._asegurar_capas():
             self._soltar()
             return
+        if self._probar_qgis(tr("Lateral de riego"), self._tras_dibujar(self._crear_lateral),
+                             resumen=self._resumen_lateral):
+            return
         self.herramienta = HerramientaLateral(
             self.canvas, self.panel.config_lateral, self._tras_dibujar(self._crear_lateral)
         )
@@ -352,6 +412,12 @@ class AccionesDibujo:
         if not self._asegurar_capas():
             self._soltar()
             return
+        cambiar = getattr(self.panel, "siguiente_hidrante", None)
+        if self._probar_qgis(tr("Portalateral"), self._tras_dibujar(self._crear_portalateral),
+                             teclas={_tecla_h(): cambiar} if cambiar else None,
+                             resumen=self._resumen_portalateral,
+                             vista_previa=self._vista_portalateral):
+            return
         self.herramienta = HerramientaPortalateral(
             self.canvas, self.panel.config_portalateral,
             self._tras_dibujar(self._crear_portalateral),
@@ -379,6 +445,8 @@ class AccionesDibujo:
             nodo_cabecera=cabecera,
         )
         self.panel.mensajes(previos + res.mensajes, "info")
+        if res.ids_tramos and self.panel.entrada_portalateral() == "prv":
+            self._reductora_del_portalateral(res, cfg, cabecera)
         informes = [i for i in (res.informes or [res.informe_dimensionado])
                     if i is not None and getattr(i, "ok", False)]
         if informes:
@@ -394,6 +462,45 @@ class AccionesDibujo:
                 "info",
             )
 
+
+    def _reductora_del_portalateral(self, res, cfg, cabecera) -> None:
+        """La PRV a la entrada del portalateral recién dibujado (0.141.0)."""
+        from ..core.red import TipoNodo
+        from ..gis import prv_entrada
+
+        hidrante = cabecera
+        if not hidrante:
+            nuevos = set(res.ids_nodos)
+            hidrante = next((str(f["id"]) for f in self.capa_nodos.getFeatures()
+                             if str(f["id"]) in nuevos
+                             and str(f["tipo"]) == TipoNodo.HIDRANTE.value), None)
+        if not hidrante:
+            self.panel.mensaje(tr("No encontré el hidrante del portalateral: no se puso la "
+                                  "reductora."), "aviso")
+            return
+        asegurar = getattr(self, "_asegurar_campos_valvula", None)
+        if asegurar is not None and not asegurar():
+            return
+        sector = getattr(cfg, "subunidad", "") or getattr(getattr(cfg, "sector", None),
+                                                          "nombre", "") or ""
+        centro = getattr(cfg, "hidrante", "inicio") == gen_mod.HIDRANTE_CENTRO \
+            and len(res.informes or []) > 1
+        try:
+            red, _avisos = constructor.construir_red(
+                self.capa_nodos, self.capa_tramos, self.panel.catalogo_emisores,
+                self.panel.leer_parametros(), catalogo_tuberias=self.panel.catalogo_tuberias)
+        except Exception as exc:  # noqa: BLE001 - el portalateral ya está dibujado
+            self.panel.mensaje(tr("No se pudo leer la red para la reductora ({exc}).").format(
+                exc=exc), "aviso")
+            return
+        r = prv_entrada.poner(self.capa_nodos, self.capa_tramos, red, hidrante,
+                              list(res.ids_tramos), sector, centro)
+        self.panel.mensajes(r.mensajes, "aviso")
+        if r.valvula:
+            self.panel.mensaje(
+                tr("Reductora {v} a la entrada de {s}, con consigna {c:.2f} m (la presión que "
+                   "necesita la entrada de la subunidad).").format(
+                    v=r.valvula, s=sector or hidrante, c=r.consigna), "ok")
 
     def _cabecera_en_la_red(self, punto):
         """(id del nodo, mensajes) donde arranca el portalateral, si toca la red.
@@ -419,10 +526,201 @@ class AccionesDibujo:
         if not self._asegurar_capas():
             self._soltar()
             return
+        if self._probar_qgis(tr("Tubería de conducción"), self._tras_dibujar(self._crear_tuberia)):
+            return
         self.herramienta = HerramientaTuberia(
             self.canvas, self.panel.config_tuberia, self._tras_dibujar(self._crear_tuberia)
         )
         self._usar_herramienta(self.herramienta)
+
+    #: las herramientas que se rehacen al marcar o desmarcar la casilla; el tanque
+    #: y la válvula piden antes sus datos en una ventana: cambian la próxima vez
+    _REHACER_AL_CAMBIAR = {
+        "tuberia": "activar_tuberia", "lateral": "activar_lateral",
+        "portalateral": "activar_portalateral", "bomba": "activar_bomba",
+        "emisor": "activar_emisor", "fuente": "activar_fuente",
+        "sector": "activar_sector", "lote": "activar_lote",
+    }
+
+    def _cambio_digitalizacion(self, *_a):
+        """Marcar o desmarcar la casilla con una herramienta en uso la cambia ya."""
+        metodo = self._REHACER_AL_CAMBIAR.get(getattr(self, "_clave_activa", None))
+        if metodo and self.herramienta is not None:
+            getattr(self, metodo)()
+
+    def _probar_qgis(self, ayuda, al_capturar, tipo="linea", capa=None, max_puntos=0,
+                     teclas=None, resumen=None, vista_previa=None) -> bool:
+        """Si el panel lo pide, activa la herramienta de QGIS y devuelve True.
+
+        False si no se pidió o si QGIS no la pudo crear: entonces la acción
+        sigue con su herramienta propia.
+        """
+        if not self._digitalizar_con_qgis():
+            return False
+        herramienta = self._captura_qgis(ayuda, al_capturar, tipo=tipo, capa=capa,
+                                         max_puntos=max_puntos, teclas=teclas, resumen=resumen,
+                                         vista_previa=vista_previa)
+        if herramienta is None:
+            return False
+        self.herramienta = herramienta
+        self._usar_herramienta(herramienta)
+        return True
+
+    def _recordar_guardar(self, herramienta=None) -> None:
+        """Al soltar una herramienta de QGIS, si quedaron capas con cambios sin
+        guardar, lo dice en la barra de mensajes con un botón para guardarlas.
+
+        Con la digitalización de QGIS las capas quedan en edición: si QGIS se
+        cerrara sin guardar, se perdería lo dibujado desde la última vez.
+        """
+        from ..gui.captura_qgis import CLASES as CAPTURAS_QGIS
+
+        if herramienta is not None and not isinstance(herramienta, CAPTURAS_QGIS):
+            return
+        try:
+            capas = [c for c in self._capas_enganchables()
+                     if c.isEditable() and c.isModified()]
+        except (AttributeError, RuntimeError):
+            return
+        if not capas:
+            return
+        try:
+            from qgis.core import Qgis
+            from qgis.PyQt.QtWidgets import QPushButton
+
+            barra = self.iface.messageBar()
+            aviso = barra.createMessage(
+                "AGROFT Riego",
+                tr("Hay cambios sin guardar en {capas}.").format(
+                    capas=", ".join(c.name() for c in capas)))
+            boton = QPushButton(tr("Guardar ahora"))
+            boton.clicked.connect(lambda: self._guardar_ediciones(capas, barra, aviso))
+            aviso.layout().addWidget(boton)
+            barra.pushWidget(aviso, Qgis.MessageLevel.Warning, 20)
+        except Exception:  # noqa: BLE001 - un aviso que no sale no impide nada
+            self.panel.mensaje(
+                tr("Hay cambios sin guardar en las capas de la red: guárdelos con "
+                   "«Guardar ediciones» de QGIS."), "aviso")
+
+    def _guardar_ediciones(self, capas, barra=None, aviso=None) -> None:
+        """Guarda las capas y deja la edición abierta, como el botón de QGIS."""
+        fallos = []
+        for capa in capas:
+            if not vivo(capa) or not capa.isEditable():
+                continue
+            if not capa.commitChanges(False):
+                fallos.append(f"{capa.name()}: {'; '.join(capa.commitErrors()[:2])}")
+        if barra is not None and aviso is not None:
+            try:
+                barra.popWidget(aviso)
+            except (RuntimeError, TypeError):
+                pass
+        if fallos:
+            self.panel.mensajes([tr("No se pudo guardar ") + f for f in fallos], "error")
+        else:
+            self.panel.mensaje(tr("Cambios guardados."), "ok")
+            self.recargar_sectores(avisar=False)
+
+    def _resumen_portalateral(self, coords) -> str:
+        """Lo que se lee al dibujar el portalateral con QGIS: largo, salidas,
+        laterales e hidrante, como con la herramienta del plugin. Con la vista
+        previa ya calculada para estos mismos vértices, los números son los
+        exactos: los laterales que caben en la subunidad."""
+        vista = None
+        guardada = getattr(self, "_ultima_vista", None)
+        if guardada is not None and guardada[0] == tuple(map(tuple, coords)):
+            vista = guardada[1]
+        return resumen_portalateral(self.panel.config_portalateral(), coords, vista)
+
+    def _vista_portalateral(self, coords):
+        """La vista previa del portalateral: (laterales, hidrante) en el CRS del
+        lienzo, sacados de la misma planificación que usa el generador."""
+        from dataclasses import replace
+
+        from ..gui.generadores import vista_portalateral
+
+        if len(coords) < 2:
+            self._ultima_vista = None
+            return [], None
+        red = [self._del_lienzo(x, y) for x, y in coords]
+        cfg = self.panel.config_portalateral()
+        clave = (self.panel.sector_elegido(), tuple(round(v, 1) for v in red[0]))
+        cache = getattr(self, "_sector_vista", None)
+        if cache is None or cache[0] != clave:
+            try:
+                poligono, retiro = self._sector_para(red, avisar=False)
+            except Exception:  # noqa: BLE001 - la vista previa nunca tumba el dibujo
+                poligono, retiro = None, 0.0
+            cache = (clave, poligono, retiro)
+            self._sector_vista = cache
+        _clave, poligono, retiro = cache
+        if poligono is not None:
+            extra = {"retiro_borde": retiro} if retiro > 0 and cfg.retiro_borde <= 0 else {}
+            cfg = replace(cfg, sector=poligono, **extra)
+        else:
+            cfg = replace(cfg, sector=None)
+        vista = vista_portalateral(red, cfg)
+        self._ultima_vista = (tuple(map(tuple, coords)), vista)
+        laterales = self._al_lienzo([list(seg) for seg in vista.laterales])
+        hidrante = None
+        if vista.hidrante is not None:
+            hidrante = self._al_lienzo([[vista.hidrante]])[0][0]
+        return laterales, hidrante
+
+    def _resumen_lateral(self, coords) -> str:
+        return resumen_lateral(self.panel.config_lateral(), coords)
+
+    def _digitalizar_con_qgis(self) -> bool:
+        """¿Pidió el panel dibujar con la digitalización de QGIS?"""
+        try:
+            return bool(self.panel.digitalizacion_qgis())
+        except (AttributeError, RuntimeError):
+            return False
+
+    def _captura_qgis(self, ayuda, al_capturar, tipo="linea", capa=None, max_puntos=0,
+                      teclas=None, resumen=None, vista_previa=None):
+        """La herramienta de captura de QGIS, o None si no se puede.
+
+        Las líneas se digitalizan sobre red_tramos y los puntos sobre
+        red_nodos, salvo que se diga otra `capa` (las subunidades y los
+        fundos). QGIS solo digitaliza sobre una capa en edición: se pone en
+        edición, como pasa de todos modos al escribir el dibujo. Si algo
+        falla, se vuelve a la herramienta propia y se dice por qué.
+        """
+        from ..gui import captura_qgis as cq
+
+        if capa is None:
+            capa = self.capa_nodos if tipo == cq.PUNTO else self.capa_tramos
+        try:
+            if not capa.isEditable():
+                capa.startEditing()
+            dock = self.iface.cadDockWidget()
+            if tipo == cq.PUNTO:
+                herramienta = cq.CapturaPuntoQgis(self.canvas, dock, capa, ayuda, teclas=teclas)
+            else:
+                clase = cq.CapturaPoligonoQgis if tipo == cq.POLIGONO else cq.CapturaLineaQgis
+                herramienta = clase(self.canvas, dock, capa, ayuda, max_puntos=max_puntos,
+                                    teclas=teclas, resumen=resumen, vista_previa=vista_previa)
+        except Exception as exc:  # noqa: BLE001 - la propia siempre funciona
+            self.panel.mensaje(
+                tr("No se pudo usar la digitalización de QGIS ({exc}); se dibuja con la "
+                   "herramienta del plugin.").format(exc=exc), "aviso")
+            return None
+        if tipo == cq.PUNTO:
+            herramienta.colocado.connect(al_capturar)
+        else:
+            herramienta.capturada.connect(al_capturar)
+        try:
+            self.iface.setActiveLayer(capa)
+        except (AttributeError, RuntimeError):
+            pass
+        if not getattr(self, "_aviso_cad_dado", False):
+            self.panel.mensaje(
+                tr("Dibujando con la digitalización de QGIS: use el panel de digitalización "
+                   "avanzada (distancia d, ángulo a, X/Y), el trazado (T) y el autoensamblado "
+                   "del proyecto. Clic derecho termina el trazo."), "info")
+            self._aviso_cad_dado = True
+        return herramienta
 
 
     @paso_deshacible("Dibujar la tubería")
@@ -440,6 +738,8 @@ class AccionesDibujo:
     def activar_emisor(self):
         if not self._asegurar_capas():
             self._soltar()
+            return
+        if self._probar_qgis(tr("Emisor"), self._tras_dibujar(self._colocar_emisor), tipo="punto"):
             return
         self.herramienta = HerramientaEmisor(self.canvas, self._tras_dibujar(self._colocar_emisor))
         self._usar_herramienta(self.herramienta)
@@ -469,6 +769,8 @@ class AccionesDibujo:
         if not self._asegurar_capas():
             self._soltar()
             return
+        if self._probar_qgis(tr("Reservorio"), self._tras_dibujar(self._colocar_fuente), tipo="punto"):
+            return
         self.herramienta = HerramientaFuente(self.canvas, self._tras_dibujar(self._colocar_fuente))
         self._usar_herramienta(self.herramienta)
 
@@ -492,6 +794,8 @@ class AccionesDibujo:
         problemas = self._tanque_por_defecto.problemas()
         if problemas:
             self.panel.mensaje(tr("Tanque: ") + "; ".join(problemas) + ".", "aviso")
+        if self._probar_qgis(tr("Tanque"), self._tras_dibujar(self._colocar_tanque), tipo="punto"):
+            return
         self.herramienta = HerramientaTanque(
             self.canvas, self._tras_dibujar(self._colocar_tanque)
         )
@@ -565,6 +869,8 @@ class AccionesDibujo:
             nombre=dialogo.nombre(),
             subunidad=self.panel.subunidad() if hasattr(self.panel, "subunidad") else "",
         )
+        if self._probar_qgis(tr("Válvula"), self._tras_dibujar(self._dibujar_valvula), max_puntos=2):
+            return
         self.herramienta = HerramientaValvula(
             self.canvas,
             lambda: self._config_valvula,
@@ -632,6 +938,8 @@ class AccionesDibujo:
             return
         if not self._asegurar_campos_bomba():
             self._soltar()
+            return
+        if self._probar_qgis(tr("Bomba"), self._tras_dibujar(self._crear_bomba), max_puntos=2):
             return
         self.herramienta = HerramientaBomba(
             self.canvas, self.panel.config_bomba, self._tras_dibujar(self._crear_bomba)

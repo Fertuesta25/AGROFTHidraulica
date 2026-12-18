@@ -17,7 +17,7 @@ from ..gis import constructor
 from ..gis import dem as dem_mod
 from ..gis import formularios as form_mod
 from ..gis import resultados as res_mod
-from .comun import paso_deshacible
+from .comun import _confirmar, paso_deshacible
 from ..core.i18n import tr
 
 
@@ -91,6 +91,12 @@ class AccionesProyecto:
         self.panel.mensajes(msgs)
         if not nodos or not tramos:
             return
+        self._poner_capas_del_proyecto(ruta, epsg, nodos, tramos)
+        self.panel.mensaje(tr("Capas creadas en {os_path_basename_r}.").format(os_path_basename_r=os.path.basename(ruta)), "ok")
+
+    def _poner_capas_del_proyecto(self, ruta, epsg, nodos, tramos):
+        """Añade al proyecto las capas de un GeoPackage del plugin, con su estilo,
+        sus formularios y sus grupos. Lo usan «Crear capas» y el ejemplo."""
         sectores, msgs_sec = capas_mod.asegurar_capa_sectores(ruta, epsg)
         self.panel.mensajes(msgs_sec)
         capas_mod.registrar(nodos, tramos, sectores)
@@ -125,7 +131,59 @@ class AccionesProyecto:
         except Exception:  # noqa: BLE001
             silenciado()
             pass
-        self.panel.mensaje(tr("Capas creadas en {os_path_basename_r}.").format(os_path_basename_r=os.path.basename(ruta)), "ok")
+
+    def proyecto_ejemplo(self):
+        """Abre un proyecto nuevo con el ejemplo de 6 ha ya dibujado."""
+        from qgis.core import QgsCoordinateReferenceSystem, QgsProject
+
+        from ..core import ejemplo as plan
+        from ..gis import ejemplo as ejemplo_mod
+
+        if not _confirmar(
+            self.panel,
+            tr("Proyecto de ejemplo"),
+            tr("Se creará un proyecto nuevo con un fundo de 6 ha dividido en 4 subunidades "
+               "de 1,5 ha, cada una en su propio turno, con el reservorio, la bomba, la "
+               "matriz y el goteo ya dibujados.\n\nEl proyecto que tiene abierto se "
+               "cerrará (QGIS le preguntará si quiere guardarlo). ¿Continuar?"),
+        ):
+            return
+        carpeta = QFileDialog.getExistingDirectory(
+            self.panel, tr("Carpeta donde guardar el proyecto de ejemplo"))
+        if not carpeta:
+            return
+        sobrescribir = False
+        if os.path.exists(os.path.join(carpeta, ejemplo_mod.NOMBRE_GPKG)):
+            if not _confirmar(self.panel, tr("Proyecto de ejemplo"),
+                              tr("Ya hay un proyecto de ejemplo en esa carpeta. ¿Reemplazarlo?")):
+                return
+            sobrescribir = True
+        if self.iface is not None and not self.iface.newProject(True):
+            return          # el usuario canceló al cerrar el proyecto anterior
+        proyecto = QgsProject.instance()
+        proyecto.setCrs(QgsCoordinateReferenceSystem(f"EPSG:{plan.EPSG}"))
+        with self._espera(tr("Dibujando el proyecto de ejemplo…")):
+            res = ejemplo_mod.construir(carpeta, sobrescribir=sobrescribir)
+        if not res.ok:
+            self.panel.mensajes(res.mensajes)
+            self.panel.mensaje(tr("No se pudo crear el proyecto de ejemplo."), "error")
+            return
+        self._poner_capas_del_proyecto(res.ruta, plan.EPSG, res.nodos, res.tramos)
+        ruta_qgz = os.path.join(carpeta, "ejemplo_6ha.qgz")
+        guardado = proyecto.write(ruta_qgz)
+        try:
+            self.canvas.setExtent(res.sectores.extent().buffered(80.0))
+            self.canvas.refresh()
+        except RuntimeError:
+            silenciado()
+        if guardado:
+            self.panel.mensaje(tr("Proyecto de ejemplo guardado en {ruta}.").format(ruta=ruta_qgz), "ok")
+        else:
+            self.panel.mensaje(tr("El ejemplo está dibujado pero no se pudo guardar el proyecto; "
+                                  "guárdelo con Ctrl+S."), "aviso")
+        self.panel.mensaje(
+            tr("Siguiente paso: pulse F9 (Calcular) para ver los 4 turnos; luego Verificación → "
+               "Subunidades y Salidas → Memoria."), "info")
 
 
     @paso_deshacible("Sanear la topología")

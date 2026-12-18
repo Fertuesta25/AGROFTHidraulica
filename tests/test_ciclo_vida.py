@@ -424,6 +424,50 @@ def _construir_entorno():
     gui.QgsMapTool = _MapToolBase
     gui.QgsMapToolEmitPoint = _MapToolBase
 
+    class _Capture(_MapToolBase):
+        class CaptureMode:
+            CapturePoint = 1
+            CaptureLine = 2
+            CapturePolygon = 3
+
+    class _DigitizeFeature(_Capture):
+        """Lo que usa `gui.captura_qgis`: la captura de QGIS (0.137.0)."""
+
+        digitizingCompleted = pyqtSignal(object)
+
+        def __init__(self, canvas=None, cad=None, modo=None):
+            super().__init__(canvas)
+            self.capa = None
+            self.vertices = 0
+
+        def setLayer(self, capa):
+            self.capa = capa
+
+        def size(self):
+            return self.vertices
+
+        def keyPressEvent(self, evento):
+            pass
+
+        def cadCanvasReleaseEvent(self, evento):
+            self.vertices += 1
+
+        def cadCanvasMoveEvent(self, evento):
+            pass
+
+        def captureCurve(self):
+            return self.curva
+
+        def stopCapturing(self):
+            self.vertices = 0
+            self.parado = True
+
+        def toMapCoordinates(self, *a):
+            return a[-1]
+
+    gui.QgsMapToolCapture = _Capture
+    gui.QgsMapToolDigitizeFeature = _DigitizeFeature
+
     class _RubberBand:
         def __init__(self, *a, **k):
             pass
@@ -540,6 +584,12 @@ def _construir_entorno():
 
         def addPluginToMenu(self, menu, accion):
             self.menus.append((menu, accion))
+
+        def cadDockWidget(self):
+            return None
+
+        def setActiveLayer(self, capa):
+            self.capa_activa = capa
 
         def removePluginMenu(self, menu, accion):
             self.menus = [x for x in self.menus if x[1] is not accion]
@@ -1591,6 +1641,7 @@ class TestCicloVida(unittest.TestCase):
         plugin, _panel = self._panel()
         plugin.capa_nodos, plugin.capa_tramos = nodos, tramos
         try:
+            plugin.panel.chk_digitalizacion_qgis.setChecked(False)   # el enganche propio
             plugin.activar_lateral()
             h = plugin.herramienta
             h.canvas.mapUnitsPerPixel = lambda: 0.1   # 12 px -> 1.2 m

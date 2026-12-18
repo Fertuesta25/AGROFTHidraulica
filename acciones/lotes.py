@@ -86,6 +86,9 @@ class AccionesLotes:
             return
         if hasattr(self.panel, "recargar_capas_referencia"):
             self.panel.recargar_capas_referencia()
+        if self._probar_qgis(tr("Fundo"), self._tras_dibujar(self._crear_lote),
+                             tipo="poligono", capa=self._capa_lotes(crear=False)):
+            return
         self.panel.mensaje(
             tr("Dibuje el fundo: clic en cada vértice y clic derecho para cerrar. "
             "Teclee la longitud y use Mayús para el azimut, como en la subunidad."),

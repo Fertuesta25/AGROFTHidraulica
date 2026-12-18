@@ -426,8 +426,8 @@ class AccionesEdicion:
         self._señalar(
             "vaciar_subunidad",
             tr("Borrar la red de una subunidad: clic dentro del polígono. Se borran sus "
-            "portalaterales, sus laterales y sus emisores; la secundaria, la válvula y "
-            "el polígono se quedan."),
+            "portalaterales, sus laterales, sus emisores y su válvula de entrada; la "
+            "secundaria y el polígono se quedan."),
             "aspa",
             QColor(217, 43, 43, 220),
         )
@@ -487,10 +487,12 @@ class AccionesEdicion:
                           f"({res.largo_portalateral:,.1f} m)")
         if res.laterales:
             partes.append(f"{res.laterales} lateral(es) ({res.largo_lateral:,.1f} m)")
+        if getattr(res, "valvulas", 0):
+            partes.append(tr("{n} válvula(s) de entrada").format(n=res.valvulas))
         if not _confirmar(
             self.panel,
             tr("Borrar la red de la subunidad"),
-            tr("En la subunidad {etiqueta} se borrarán {y_join_partes}: {len_res_tramos} tramo(s) y {len_res_nodos} nodo(s), con {res_emisores:,} emisor(es).\n\nEl polígono, la secundaria y la válvula o el hidrante de entrada se quedan. Se deshace con Ctrl+Z.").format(etiqueta=etiqueta, y_join_partes=' y '.join(partes), len_res_tramos=len(res.tramos), len_res_nodos=len(res.nodos), res_emisores=res.emisores),
+            tr("En la subunidad {etiqueta} se borrarán {y_join_partes}: {len_res_tramos} tramo(s) y {len_res_nodos} nodo(s), con {res_emisores:,} emisor(es).\n\nEl polígono y la secundaria se quedan. Se deshace con Ctrl+Z.").format(etiqueta=etiqueta, y_join_partes=' y '.join(partes), len_res_tramos=len(res.tramos), len_res_nodos=len(res.nodos), res_emisores=res.emisores),
         ):
             return
         with self._espera(tr("Borrando la red de la subunidad…")):

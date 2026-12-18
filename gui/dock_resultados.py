@@ -936,6 +936,7 @@ class DockResultados(QWidget):
     pedirAccion = pyqtSignal(str)
     usarBomba = pyqtSignal(int)
     comprobarMotor = pyqtSignal()
+    ayudaMotor = pyqtSignal()
     elegirEtiquetas = pyqtSignal()
     alternarFlechas = pyqtSignal(bool)
 
@@ -988,6 +989,12 @@ class DockResultados(QWidget):
         self.btn_motor.setToolTip(tr("Vuelve a buscar el motor EPANET. Úselo tras instalarlo."))
         self.btn_motor.clicked.connect(self.comprobarMotor.emit)
         fila.addWidget(self.btn_motor)
+        # 0.136.0: sin motor, un botón que explica para qué sirve y cómo instalarlo
+        self.btn_ayuda_motor = QPushButton(tr("Instalar EPANET…"))
+        self.btn_ayuda_motor.setToolTip(tr("EPANET es opcional: para qué sirve y cómo instalarlo, con el comando listo para copiar."))
+        self.btn_ayuda_motor.clicked.connect(self.ayudaMotor.emit)
+        self.btn_ayuda_motor.setVisible(False)
+        fila.addWidget(self.btn_ayuda_motor)
         return w
 
     # --- pestañas -------------------------------------------------------

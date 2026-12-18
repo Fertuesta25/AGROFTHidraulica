@@ -732,6 +732,36 @@ def _alertas(d: DatosAgronomicos, r: ResultadoAgronomico) -> None:
 # ---------------------------------------------------------------------------
 
 
+def geometria_de_dibujo(d: DatosAgronomicos) -> Dict[str, float]:
+    """Lo mismo que `parametros_de_dibujo`, sacado solo de los datos (0.138.0).
+
+    El marco, los laterales por fila, el emisor y su separación no dependen del
+    clima: se pueden llevar al dibujo aunque todavía falte la ETo y el cálculo
+    del agua no haya salido.
+    """
+    if not d.sistema.es_localizado:
+        return {
+            "q_emisor": round(d.q_aspersor, 3),
+            "separacion_emisores": round(d.marco_aspersores, 3),
+            "separacion_laterales": round(d.marco_lateral, 3),
+            "laterales_por_linea": 1,
+            "entre_laterales": 0.0,
+        }
+    laterales = _laterales(d)
+    if d.separacion_emisores > 0:
+        separacion = d.separacion_emisores
+    else:
+        por_lateral = max(1, int(_emisores_por_planta(d)) // laterales)
+        separacion = d.marco_plantas / por_lateral if d.marco_plantas > 0 else 0.0
+    return {
+        "q_emisor": round(d.q_emisor, 3),
+        "separacion_emisores": round(separacion, 3),
+        "separacion_laterales": round(d.marco_filas, 3),
+        "laterales_por_linea": laterales,
+        "entre_laterales": round(d.entre_laterales if laterales > 1 else 0.0, 3),
+    }
+
+
 def parametros_de_dibujo(r: ResultadoAgronomico) -> Dict[str, float]:
     """Los tres números que el panel de dibujo necesita."""
     return {

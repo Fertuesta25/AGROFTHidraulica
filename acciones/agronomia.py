@@ -66,12 +66,36 @@ class AccionesAgronomia:
         res = dialogo.resultado
         if res is None or not res.ok:
             self.panel.mensajes(res.mensajes if res else [], "error")
+            # el marco, el emisor y los laterales no dependen del clima: van al
+            # dibujo aunque el cálculo del agua no haya salido (0.138.0)
+            aplicar = getattr(dialogo, "aplicar_al_dibujo", None)
+            if aplicar is not None and aplicar() and \
+                    isinstance(self._datos_agronomia, agro_mod.DatosAgronomicos):
+                self._aplicar_parametros(agro_mod.geometria_de_dibujo(self._datos_agronomia),
+                                         dialogo.emisor_del_catalogo())
+                self.panel.mensaje(
+                    tr("Se llevó al dibujo el marco, el emisor y los laterales; el cálculo del "
+                       "agua (dosis, tiempo de riego, turnos) espera a que esté completo."),
+                    "aviso")
             return
         self.res_agronomia = res
         self.panel.mensajes(dialogo.informe(), "aviso" if res.alertas else "ok")
         if not dialogo.aplicar_al_dibujo():
             return
         self._aplicar_agronomia(res, dialogo.emisor_del_catalogo())
+
+    def traer_agronomia(self):
+        """El botón del panel: vuelve a poner en el dibujo lo del diseño agronómico."""
+        datos = getattr(self, "_datos_agronomia", None)
+        if datos is None:
+            self.panel.mensaje(
+                tr("Todavía no hay diseño agronómico en este proyecto: ábralo en "
+                   "Agronomía ▸ Diseño agronómico."), "aviso")
+            return
+        res = getattr(self, "res_agronomia", None)
+        parametros = (agro_mod.parametros_de_dibujo(res) if res is not None and res.ok
+                      else agro_mod.geometria_de_dibujo(datos))
+        self._aplicar_parametros(parametros, None)
 
 
     def _elegir_punto_clima(self, dialogo):
@@ -222,7 +246,23 @@ class AccionesAgronomia:
 
     def _aplicar_agronomia(self, res, emisor):
         """Lleva el resultado a la pestaña Dibujo del panel."""
-        parametros = agro_mod.parametros_de_dibujo(res)
+        self._aplicar_parametros(agro_mod.parametros_de_dibujo(res), emisor)
+
+    def _emisor_de_los_datos(self):
+        """El emisor que nombran los datos agronómicos, buscado en el catálogo del panel."""
+        nombre = getattr(getattr(self, "_datos_agronomia", None), "emisor", "") or ""
+        if not nombre:
+            return None
+        for i in range(self.panel.cmb_emisor.count()):
+            e = self.panel.cmb_emisor.itemData(i)
+            if getattr(e, "nombre", None) == nombre:
+                return e
+        return None
+
+    def _aplicar_parametros(self, parametros, emisor):
+        """Pone en el panel de dibujo el marco, los laterales y el emisor."""
+        if emisor is None:
+            emisor = self._emisor_de_los_datos()
         cambios = []
         if vivo(self.panel.spn_sep_emisor) and parametros["separacion_emisores"] > 0:
             self.panel.spn_sep_emisor.setValue(parametros["separacion_emisores"])
@@ -240,6 +280,10 @@ class AccionesAgronomia:
             cambios.append(tr("a {parametros_entre_l:g} m entre ellos").format(parametros_entre_l=parametros['entre_laterales']))
         if emisor is not None:
             indice = self.panel.cmb_emisor.findData(emisor)
+            if indice < 0:
+                indice = next((i for i in range(self.panel.cmb_emisor.count())
+                               if getattr(self.panel.cmb_emisor.itemData(i), "nombre", None)
+                               == emisor.nombre), -1)
             if indice >= 0:
                 self.panel.cmb_emisor.setCurrentIndex(indice)
                 cambios.append(f"emisor «{emisor.nombre}»")

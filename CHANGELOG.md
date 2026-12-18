@@ -5,6 +5,52 @@ Las entradas más recientes también van en `metadata.txt`, que es lo que muestr
 
 
 
+## 0.141.1
+
+- **Corregido: la reductora en una sola rama.** Con el hidrante al centro, la decisión de dónde poner la válvula dependía de que el dimensionado de las dos ramas hubiese salido; cuando no salía, la reductora iba al arranque de una sola rama y la otra colgaba del hidrante sin regular. En el proyecto de ejemplo, la verificación de la red daba 184 laterales por encima de su clase con la red parada (43.5 m frente a los 40.8 m del PE PN 4). Ahora, si del hidrante salen dos ramas del portalateral, va siempre una sola válvula antes de que el agua se reparta. Una prueba comprueba que, con la red parada, ningún lateral pasa de la consigna.
+- **El botón del panel lo trae al frente.** Si el panel de AGROFT Riego comparte pestañas con otros (Procesos, Estilo de capas…) y está detrás, el botón ya no lo cierra: pasa su pestaña al frente. Solo si ya se está viendo, el botón lo cierra.
+
+## 0.141.0
+
+- **Reductora de presión a la entrada del portalateral.** Al dibujar un portalateral, el plugin pone a su entrada la PRV que en campo regula la subunidad, en vez de dejar solo el hidrante. Su consigna sale de la propia subunidad: se calcula sola, con su entrada a carga fija y dos pasadas, y se le pide la presión que necesita la entrada, con la misma regla que «Reguladoras» (la mínima del emisor más el margen en los autocompensantes). Después «Reguladoras» y «Ubicar válvulas» la pueden ajustar con la red entera.
+- Dónde va: con el hidrante al inicio o al final, en el primer medio metro del portalateral. Con el hidrante al centro, una sola válvula antes de que el agua se reparta: en el último medio metro de la tubería que llega. Si no llega ninguna, en un tramo corto perpendicular al portalateral que sale hacia afuera, por el lado sin laterales (en un portalateral por el lindero, fuera de la subunidad): en su extremo queda la toma, donde engancha la tubería que se dibuje después, y las ramas no se tocan. Si el hidrante está en medio de una tubería que sigue, la válvula baja de ella y las dos ramas arrancan a su salida.
+- El proyecto de ejemplo de 6 ha también lleva su reductora en cada subunidad.
+- Con la reductora puesta, la entrada **deja de ser un hidrante**: sus nodos pasan a uniones. Lo que se ve es la válvula, y el metrado no cuenta además un hidrante en la misma toma.
+- **Borrar la red de una subunidad** se lleva también su válvula de entrada (no las del cabezal ni las que alimentan otra cosa) y los nodos que quedan sueltos; la secundaria y el polígono se quedan.
+- **El panel recuerda dónde estaba**: su lado de la ventana, si iba suelto y con qué paneles compartía pestañas, y al abrir QGIS vuelve ahí. La primera vez se pone en pestaña con los paneles que ya hay a la derecha. Al tomar una herramienta de dibujo (portalateral, lateral, tubería, subunidad…) el panel se abre solo si estaba cerrado, y se trae al frente si estaba detrás de otra pestaña.
+- En el grupo *Portalateral*, **En la entrada:** «Reductora de presión (PRV)» (por omisión) o «Solo hidrante», como hasta ahora.
+- Comprobado con la red calculada: a la salida de la válvula queda la consigna y el emisor más desfavorecido recibe su presión mínima más el margen, con el hidrante en los tres sitios y con la tubería que llega, que sigue o que todavía no existe.
+
+## 0.140.0
+
+- **Vista previa del portalateral.** Con la digitalización de QGIS, mientras se traza el portalateral se pintan los laterales que van a salir, ya medidos contra el lindero de la subunidad (los del lado sin subunidad no aparecen), y un cuadro morado donde cae el hidrante. La tecla H lo pasa del inicio al centro y al final, y la vista previa lo sigue en el siguiente movimiento del ratón. Sale de la misma planificación que el generador (`vista_portalateral`), así que lo que se ve es lo que se dibuja: una prueba compara el número de laterales y el hidrante con los generados, con el hidrante en los tres sitios.
+- El contador del portalateral dice ahora los laterales exactos, no el máximo.
+
+## 0.139.0
+
+- **La digitalización de QGIS pasa a ser la forma normal de dibujar.** La casilla «Dibujar con la digitalización de QGIS» viene marcada; desmarcándola vuelven las herramientas del plugin, que se mantienen por ahora.
+- **Lo que va saliendo, mientras se dibuja.** Con la digitalización de QGIS, el portalateral dice su largo, las salidas, los laterales (el máximo, si van en automático) y dónde va el hidrante; el lateral, sus emisores y el caudal; la tubería, su largo; la subunidad y el fundo, su área. Va en la barra de estado y en el recuadro junto al cursor, con las teclas.
+- **Autoensamblado.** La capa de referencia del panel («Enganchar también a») entra en el autoensamblado de QGIS, y el fundo engancha a todas las capas visibles, como con la herramienta del plugin.
+- **Recordatorio de guardar.** Con la digitalización de QGIS las capas quedan en edición. Al soltar la herramienta, si hay cambios sin guardar, un aviso en la barra de mensajes lo dice con un botón «Guardar ahora».
+
+## 0.138.0
+
+- **Digitalización de QGIS en todas las herramientas de dibujo.** La casilla «Dibujar con la digitalización de QGIS» sale ahora en un grupo propio, *Digitalización*, en la página de cada herramienta, y vale para todas: lateral, portalateral, tubería de conducción, bomba, válvula, subunidad, fundo, emisor, reservorio y tanque. Las líneas se digitalizan sobre `red_tramos`, los nodos sobre `red_nodos` y los polígonos sobre su capa (`riego_sectores`, `riego_lotes`); al terminar, el trazo va al mismo generador de siempre.
+- La bomba y la válvula terminan solas al segundo clic, como con las herramientas del plugin. En el portalateral, la tecla H sigue cambiando el hidrante (inicio, centro, final).
+- Marcar o desmarcar la casilla con una herramienta en uso la cambia al momento (el tanque y la válvula, que piden antes sus datos, cambian la próxima vez). Con la casilla marcada se apagan la longitud por vértice y el dibujo a medida de la subunidad, que en QGIS hacen la distancia y el ángulo del panel de digitalización avanzada; para seguir el borde de una subunidad vecina está el trazado (T).
+- **Del diseño agronómico al dibujo, aunque falte la ETo.** El marco entre líneas, los laterales por línea y su separación, el emisor y la separación entre emisores no dependen del clima: al aceptar el diseño agronómico con «aplicar al dibujo» pasan al panel aunque el cálculo del agua todavía no salga (por ejemplo, sin ETo). Y un botón nuevo, **Traer del diseño agronómico**, en los grupos del portalateral y del lateral, los vuelve a poner en cualquier momento. El emisor se busca también por su nombre en el catálogo.
+- **Corregido:** al guardar la capa de subunidades después de dibujar una (con la digitalización de QGIS la capa queda en edición), la subunidad cambiaba de identificador interno y el panel decía «La subunidad elegida ya no está en la capa»; el portalateral salía entonces sin recortar y con laterales a los dos lados. Ahora la subunidad se reconoce por su nombre.
+
+## 0.137.0
+
+- **Prueba: dibujar con la digitalización de QGIS.** En el grupo *Dibujo a medida (tipo CAD)* hay una casilla nueva, «Dibujar con la digitalización de QGIS (prueba)». Encendida, la tubería de conducción se dibuja con la herramienta de captura de QGIS, como en AGROFT Caseta: panel de digitalización avanzada (distancia, ángulo, X/Y, paralela, perpendicular), trazado sobre otras capas, arcos y el autoensamblado del proyecto. Al terminar, el trazo va al mismo generador que con la herramienta del plugin, así que la tubería, sus nodos y sus atributos salen iguales. Los arcos se pasan a tramos rectos. Está apagada por omisión y, si QGIS no deja crear la herramienta, se vuelve a la del plugin.
+
+## 0.136.0
+
+- **Proyecto de ejemplo.** *Proyecto → Proyecto de ejemplo (6 ha)* abre un proyecto nuevo (QGIS pregunta antes si guardar el que está abierto) y dibuja un fundo de 6 ha dividido en cuatro subunidades de 1,5 ha, cada una en su propio turno: reservorio, bomba con su curva, matriz de PVC, una secundaria por subunidad y el portalateral con el hidrante al centro, laterales a ambos lados y goteros autocompensados de 1,6 L/h cada 0,5 m, sobre un terreno con pendiente suave. Se guarda como `ejemplo_6ha.gpkg` y `ejemplo_6ha.qgz` en la carpeta elegida; con F9 se ven los cuatro turnos. No se reparte ningún archivo binario: el ejemplo se dibuja con los mismos generadores que usa el usuario.
+- **EPANET opcional, mejor explicado.** *Proyecto → Motor EPANET (opcional)* y un botón **Instalar EPANET…** en el panel Resultados (solo cuando no hay motor) abren una ventana que dice que el plugin funciona sin instalar nada, para qué conviene `epyt` (mallas, PSV y FCV, DDA frente a PDA, EPANET 2.3 para la memoria), dónde ejecutar el comando y lo trae listo para copiar, con un botón para volver a buscar el motor. El plugin no instala nada por su cuenta.
+- El plugin deja de ser **experimental**.
+
 ## 0.135.1
 
 El repositorio de complementos de QGIS bloqueó la 0.135.0: su escaneo de seguridad (Bandit) marcó 16 hallazgos. Ninguno era un riesgo real en este plugin, pero el escaneo no distingue, así que se quitaron todos.

@@ -713,6 +713,7 @@ class RedDeSubunidad:
     largo_portalateral: float = 0.0
     largo_lateral: float = 0.0
     emisores: int = 0             # emisores reales (un nodo puede agrupar varios)
+    valvulas: int = 0             # las de entrada que se van con ella (0.141.0)
 
     @property
     def vacia(self) -> bool:
@@ -787,12 +788,29 @@ def red_de_poligono(red: Red, contiene, etiqueta: str = "") -> RedDeSubunidad:
         else:
             salida.laterales += int(arranca)
             salida.largo_lateral += t.longitud
+    # la válvula de entrada (la reductora) se va con su subunidad: la que llega a
+    # una cabecera que se queda sin nada más que lo que se borra (0.141.0). Las
+    # del cabezal y las que alimentan otras cosas se quedan
+    from . import cabezal as cabezal_mod
+
+    tocan: Dict[str, set] = {}
+    for tid, t in red.tramos.items():
+        for n in (t.nodo_ini, t.nodo_fin):
+            tocan.setdefault(n, set()).add(tid)
+    for tid, t in list(red.tramos.items()):
+        if tid in borrar or not t.es_valvula or cabezal_mod.es_tramo_cabezal(t):
+            continue
+        if t.nodo_fin in extremos and not (tocan.get(t.nodo_fin, set()) - borrar - {tid}):
+            borrar.add(tid)
+            salida.tramos.append(tid)
+            salida.valvulas += 1
+            extremos.update((t.nodo_ini, t.nodo_fin))
     otros = set()
     for tid, t in red.tramos.items():
         if tid not in borrar:
             otros.update((t.nodo_ini, t.nodo_fin))
-    # solo uniones y emisores: un hidrante o una válvula de entrada se quedan
-    # aunque nada llegue todavía a ellos (la secundaria sin dibujar)
+    # solo uniones y emisores: un hidrante se queda aunque nada llegue todavía a
+    # él (la secundaria sin dibujar)
     salida.nodos = sorted((n for n in extremos if n not in otros and n in red.nodos
                            and red.nodos[n].tipo in (TipoNodo.UNION, TipoNodo.EMISOR)),
                           key=_clave_natural)

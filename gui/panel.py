@@ -194,6 +194,9 @@ class PanelHidraulica(QDockWidget):
     exportarInp = pyqtSignal()
     dimensionarRed = pyqtSignal()
     comprobarMotor = pyqtSignal()
+    ayudaMotor = pyqtSignal()
+    #: llevar al dibujo el marco, el emisor y los laterales del diseño agronómico
+    traerAgronomia = pyqtSignal()
     abrirFichaBomba = pyqtSignal()
     elegirEtiquetas = pyqtSignal()
     alternarFlechas = pyqtSignal(bool)
@@ -236,6 +239,7 @@ class PanelHidraulica(QDockWidget):
         r = self.dock_resultados
         r.hide()
         r.comprobarMotor.connect(self.comprobarMotor.emit)
+        r.ayudaMotor.connect(self.ayudaMotor.emit)
         r.elegirEtiquetas.connect(self.elegirEtiquetas.emit)
         r.alternarFlechas.connect(self.alternarFlechas.emit)
         r.pedirPagina.connect(self.ir_a_pagina)
@@ -244,6 +248,7 @@ class PanelHidraulica(QDockWidget):
         self.salida_adt = r.salida_adt
         self.lbl_motor = r.lbl_motor
         self.btn_motor = r.btn_motor
+        self.btn_ayuda_motor = r.btn_ayuda_motor
         self.lbl_etiquetas = r.lbl_etiquetas
         self.chk_flechas = r.chk_flechas
         self.btn_etiquetas = r.btn_etiquetas
@@ -850,6 +855,7 @@ class PanelHidraulica(QDockWidget):
 
     def _crear_grupos_dibujo(self) -> None:
         """Un grupo por herramienta: el panel Diseño enseña los de la activa."""
+        self.g_digitalizacion = self._grupo_digitalizacion()
         self.g_replanteo = self._grupo_replanteo()
         self._crear_g_sector()
         self.g_referencia = self._grupo_referencia()
@@ -894,9 +900,20 @@ class PanelHidraulica(QDockWidget):
         f.addRow(h)
         self.g_sector = g_sec
 
+    def _boton_agronomia(self) -> QPushButton:
+        """«Traer del diseño agronómico»: va en el lateral y en el portalateral."""
+        b = QPushButton(tr("Traer del diseño agronómico"))
+        b.setToolTip(
+            tr("Pone aquí el marco entre líneas, los laterales por línea, el emisor y su "
+               "separación del diseño agronómico del proyecto. No hace falta que el "
+               "cálculo del agua esté completo."))
+        b.clicked.connect(self.traerAgronomia.emit)
+        return b
+
     def _crear_g_lateral(self) -> None:
         g_lat = QGroupBox(tr("Lateral de riego"))
         f = QFormLayout(g_lat)
+        f.addRow(self._boton_agronomia())
         self.cmb_emisor = QComboBox()
         self._recargar_emisores()
         h = QHBoxLayout()
@@ -1003,6 +1020,7 @@ class PanelHidraulica(QDockWidget):
     def _crear_g_portalateral(self) -> None:
         g_por = QGroupBox(tr("Portalateral"))
         f = QFormLayout(g_por)
+        f.addRow(self._boton_agronomia())
         self.spn_sep_lateral = _spin(0.5, 100.0, 9.0, 0.5, 2, "m")
         self.spn_sep_lateral.setToolTip(
             tr("Distancia entre líneas de cultivo. Con un lateral por línea, es la "
@@ -1057,6 +1075,16 @@ class PanelHidraulica(QDockWidget):
         )
         f.addRow(tr("Hidrante:"), self.cmb_hidrante)
 
+        self.cmb_entrada_porta = QComboBox()
+        self.cmb_entrada_porta.addItem(tr("Reductora de presión (PRV)"), "prv")
+        self.cmb_entrada_porta.addItem(tr("Solo hidrante"), "")
+        self.cmb_entrada_porta.setToolTip(
+            tr("Lo que se dibuja a la entrada del portalateral. Con la reductora, el plugin "
+               "calcula la subunidad sola y le pone la consigna que necesita su entrada "
+               "(la misma regla que «Reguladoras»). Con el hidrante al centro va una sola "
+               "válvula, antes de que el agua se reparta en las dos ramas. «Solo hidrante» "
+               "deja la entrada libre, como hasta la 0.140."))
+        f.addRow(tr("En la entrada:"), self.cmb_entrada_porta)
         self.cmb_valvula_su = QComboBox()
         self.cmb_valvula_su.addItem("Hidráulica", "hidráulica")
         self.cmb_valvula_su.addItem("Manual (de bola o compuerta)", "manual")
@@ -1163,15 +1191,19 @@ class PanelHidraulica(QDockWidget):
     #: no está aquí enseña solo su ayuda: sus opciones se piden en su ventana
     #: (tanque, válvula, sectorizar) o no tiene (borrar, partir, perfil).
     PAGINAS = {
-        "sector": ("g_sector", "g_referencia", "g_dibujo_sector"),
+        "sector": ("g_digitalizacion", "g_sector", "g_referencia", "g_dibujo_sector"),
         "sector_siembra": ("g_sector", "g_referencia", "g_dibujo_sector"),
-        "lateral": ("g_sector", "g_lateral", "g_tub_lateral", "g_referencia"),
-        "portalateral": ("g_sector", "g_portalateral", "g_tub_porta", "g_lateral",
-                         "g_tub_lateral", "g_referencia"),
-        "tuberia": ("g_replanteo", "g_tuberia", "g_referencia"),
-        "bomba": ("g_bomba",),
-        "emisor": ("g_lateral",),
-        "lote": ("g_referencia", "g_dibujo_sector"),
+        "lateral": ("g_digitalizacion", "g_sector", "g_lateral", "g_tub_lateral",
+                    "g_referencia"),
+        "portalateral": ("g_digitalizacion", "g_sector", "g_portalateral", "g_tub_porta",
+                         "g_lateral", "g_tub_lateral", "g_referencia"),
+        "tuberia": ("g_digitalizacion", "g_replanteo", "g_tuberia", "g_referencia"),
+        "bomba": ("g_digitalizacion", "g_bomba"),
+        "emisor": ("g_digitalizacion", "g_lateral"),
+        "lote": ("g_digitalizacion", "g_referencia", "g_dibujo_sector"),
+        "fuente": ("g_digitalizacion",),
+        "tanque": ("g_digitalizacion",),
+        "valvula": ("g_digitalizacion",),
     }
     #: sin herramienta: el MDE y los accesos (el estado y el siguiente paso
     #: van en la cabecera del panel desde la 0.85)
@@ -1660,6 +1692,23 @@ class PanelHidraulica(QDockWidget):
     # bomba
     # ------------------------------------------------------------------
 
+    def _grupo_digitalizacion(self) -> QGroupBox:
+        """La casilla que elige con qué se dibuja: va en todas las herramientas de
+        dibujo, porque vale para todas (0.138.0)."""
+        g = QGroupBox(tr("Digitalización"))
+        f = QFormLayout(g)
+        self.chk_digitalizacion_qgis = QCheckBox(tr("Dibujar con la digitalización de QGIS"))
+        # desde la 0.139.0 es lo normal; desmarcada, vuelven las herramientas del plugin
+        self.chk_digitalizacion_qgis.setChecked(True)
+        self.chk_digitalizacion_qgis.setToolTip(
+            tr("Las herramientas de dibujo usan la captura de QGIS: panel de digitalización "
+               "avanzada (distancia, ángulo, X/Y, paralela, perpendicular), trazado (T) y "
+               "autoensamblado del proyecto. Lo que se genera después es lo mismo. Vale para "
+               "tuberías, laterales, portalaterales, bomba, válvula, subunidades, fundos, "
+               "emisores, reservorios y tanques."))
+        f.addRow(self.chk_digitalizacion_qgis)
+        return g
+
     def _grupo_replanteo(self) -> QGroupBox:
         """Dibujo a medida: la dirección la apunta el ratón, la medida el número.
 
@@ -1690,7 +1739,28 @@ class PanelHidraulica(QDockWidget):
         ayuda.setWordWrap(True)
         ayuda.setStyleSheet(estilo.css("secundario"))
         f.addRow(ayuda)
+        self.lbl_ayuda_replanteo = ayuda
+        self._texto_ayuda_propia = ayuda.text()
+        self.chk_digitalizacion_qgis.toggled.connect(self._ayuda_segun_digitalizacion)
         return g
+
+    def _ayuda_segun_digitalizacion(self, con_qgis: bool) -> None:
+        """Con la digitalización de QGIS las teclas son las de QGIS: la ayuda y la
+        longitud fija del plugin dejan de aplicar."""
+        self.spn_longitud_fija.setEnabled(not con_qgis)
+        dibujo_sector = getattr(self, "g_dibujo_sector", None)
+        if dibujo_sector is not None and vivo(dibujo_sector):
+            dibujo_sector.setEnabled(not con_qgis)   # lado fijo y azimut: en QGIS, d y a
+        if con_qgis:
+            self.lbl_ayuda_replanteo.setText(tr(
+                "Con la <b>digitalización de QGIS</b>:<br>"
+                "• Active el panel <b>Digitalización avanzada</b> y fije la distancia "
+                "(<b>d</b>), el ángulo (<b>a</b>) o las coordenadas (<b>x</b>, <b>y</b>); "
+                "también paralela y perpendicular.<br>"
+                "• <b>T</b> activa el trazado sobre otras capas.<br>"
+                "• Clic derecho termina el trazo; Esc lo cancela y, sin trazo, suelta la herramienta."))
+        else:
+            self.lbl_ayuda_replanteo.setText(self._texto_ayuda_propia)
 
     def _grupo_bomba(self) -> QGroupBox:
         g = QGroupBox(tr("Bomba"))
@@ -2709,6 +2779,7 @@ class PanelHidraulica(QDockWidget):
         if not vivo(self.cmb_sector):
             return
         anterior = self.cmb_sector.currentData()
+        anterior_texto = self.cmb_sector.currentText()
         self.cmb_sector.clear()
         self.cmb_sector.addItem("Automático (la subunidad bajo el trazo)", "auto")
         self.cmb_sector.addItem("(ninguna: largo fijo)", None)
@@ -2716,6 +2787,10 @@ class PanelHidraulica(QDockWidget):
             self.cmb_sector.addItem(etiqueta, int(fid))
         if anterior is not None:
             indice = self.cmb_sector.findData(anterior)
+            # al guardar la capa en edición, la subunidad nueva cambia de fid
+            # (de -21 a 1, por ejemplo): entonces se reconoce por su nombre
+            if indice < 0 and isinstance(anterior, int):
+                indice = self.cmb_sector.findText(anterior_texto)
             if indice >= 0:
                 self.cmb_sector.setCurrentIndex(indice)
 
@@ -2765,6 +2840,11 @@ class PanelHidraulica(QDockWidget):
     def enganche_a_todas(self) -> bool:
         return vivo(self.chk_enganche_todas) and self.chk_enganche_todas.isChecked()
 
+    def digitalizacion_qgis(self) -> bool:
+        """¿Se dibuja la tubería con la digitalización de QGIS? (0.137.0)"""
+        chk = getattr(self, "chk_digitalizacion_qgis", None)
+        return bool(chk is not None and vivo(chk) and chk.isChecked())
+
     def config_tuberia(self) -> ConfigTuberia:
         return ConfigTuberia(
             tipo=self.cmb_tipo_tuberia.currentData(),
@@ -2798,6 +2878,12 @@ class PanelHidraulica(QDockWidget):
 
     def atajos_junto_al_cursor(self) -> bool:
         return not vivo(self.chk_atajos) or self.chk_atajos.isChecked()
+
+    def entrada_portalateral(self) -> str:
+        """«prv» (la reductora a la entrada) o «» (solo el hidrante). 0.141.0."""
+        if not vivo(getattr(self, "cmb_entrada_porta", None)):
+            return "prv"
+        return self.cmb_entrada_porta.currentData() or ""
 
     def valvula_subunidad(self) -> str:
         if not vivo(self.cmb_valvula_su):
@@ -2842,6 +2928,7 @@ class PanelHidraulica(QDockWidget):
             "enganche_centros": self.chk_enganche_centros,
             "hidrante_portalateral": self.cmb_hidrante,
             "valvula_subunidad": self.cmb_valvula_su,
+            "porta_entrada": self.cmb_entrada_porta,
             "atajos_cursor": self.chk_atajos,
             "modo_emisor": self.cmb_modo,
             "modelo_demanda": self.cmb_demanda,
@@ -2870,6 +2957,7 @@ class PanelHidraulica(QDockWidget):
             "perdidas_locales_pct": self.spn_locales,
             "perdidas_locales_lat_pct": self.spn_locales_lat,
             "longitud_fija": self.spn_longitud_fija,
+            "tuberia_digitalizacion_qgis": self.chk_digitalizacion_qgis,
             "lado_sector": self.spn_lado_sector,
             "azimut_sector": self.chk_azimut_sector,
             "paso_azimut_sector": self.spn_paso_azimut_sector,
